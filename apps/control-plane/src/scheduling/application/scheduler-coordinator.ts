@@ -9,6 +9,9 @@ import type { OutboxRepository } from "../../shared/outbox/application/outbox-re
 import type { OutboxService } from "../../shared/outbox/application/outbox-service.js";
 import { promoteDueScheduledJob } from "../domain/scheduling-policy.js";
 
+const DEFAULT_POLL_INTERVAL_MS = 1_000;
+const DEFAULT_BATCH_SIZE = 100;
+
 type SchedulerJobRepository = Pick<JobRepository, "save"> & Readonly<{
   claimDueScheduled: (now: string, database: DatabaseSession) => Promise<Job | undefined>;
 }>;
@@ -20,10 +23,21 @@ export type SchedulerCoordinatorInput = Readonly<{
   jobEventRepository: JobEventRepository;
   outboxRepository: OutboxRepository;
   outboxService: OutboxService;
+  pollIntervalMs?: number;
+  batchSize?: number;
+  onCycle?: (processed: number) => void;
 }>;
 
 export class SchedulerCoordinator {
-  constructor(private readonly input: SchedulerCoordinatorInput) {}
+  private readonly pollIntervalMs: number;
+  private readonly batchSize: number;
+  private interval: ReturnType<typeof setInterval> | undefined;
+  private activeRun: Promise<number> | undefined;
+
+  constructor(private readonly input: SchedulerCoordinatorInput) {
+    this.pollIntervalMs = input.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+    this.batchSize = input.batchSize ?? DEFAULT_BATCH_SIZE;
+  }
 
   runOnce(now = new Date()): Promise<number> {
     return this.input.outboxService.transaction(async (database) => {
@@ -48,6 +62,60 @@ export class SchedulerCoordinator {
       await this.input.outboxRepository.create(dispatch.event, database);
 
       return 1;
+    });
+  }
+
+  start(): void {
+    if (this.interval) {
+      return;
+    }
+
+    this.scheduleRun();
+    this.interval = setInterval(() => this.scheduleRun(), this.pollIntervalMs);
+  }
+
+  async stop(): Promise<void> {
+    if (this.interval) {
+      clearInterval(this.interval);
+      this.interval = undefined;
+    }
+
+    await this.activeRun;
+  }
+
+  private async runCycle(): Promise<number> {
+    let processed = 0;
+
+    while (processed < this.batchSize) {
+      const result = await this.runOnce();
+
+      if (result === 0) {
+        break;
+      }
+
+      processed += result;
+    }
+
+    this.input.onCycle?.(processed);
+
+    return processed;
+  }
+
+  private scheduleRun(): void {
+    if (this.activeRun) {
+      return;
+    }
+
+    const run = this.runCycle().catch((error: unknown) => {
+      process.emitWarning(error instanceof Error ? error : new Error(String(error)));
+
+      return 0;
+    });
+    this.activeRun = run;
+    void run.finally(() => {
+      if (this.activeRun === run) {
+        this.activeRun = undefined;
+      }
     });
   }
 }

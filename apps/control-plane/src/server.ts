@@ -50,6 +50,7 @@ import { workerHeartbeatPayloadSchema, workerHeartbeatSchema } from "@jobs-archi
 import { LeaseReaper } from "./executions/application/lease-reaper.js";
 import { jobEventsMigration } from "./jobs/infrastructure/job-events-migration.js";
 import { PostgresJobEventRepository } from "./jobs/infrastructure/postgres-job-event-repository.js";
+import { SchedulerCoordinator } from "./scheduling/application/scheduler-coordinator.js";
 
 const connectionString = process.env.DATABASE_URL;
 const rabbitMqUrl = process.env.RABBITMQ_URL;
@@ -94,7 +95,14 @@ const workerRepository = new PostgresWorkerRepository(database);
 const projectLookup = createProjectLookup(projectRepository);
 const messageBus = await RabbitMqMessageBus.connect({ url: rabbitMqUrl });
 const outboxPublisher = new OutboxPublisher(outboxRepository, messageBus);
-outboxPublisher.start();
+const schedulerCoordinator = new SchedulerCoordinator({
+  jobRepository,
+  queueLookup,
+  executionRepository,
+  jobEventRepository,
+  outboxRepository,
+  outboxService,
+});
 const retryCoordinator = new RetryCoordinator({
   jobRepository,
   queueLookup,
@@ -103,7 +111,6 @@ const retryCoordinator = new RetryCoordinator({
   outboxRepository,
   outboxService,
 });
-retryCoordinator.start();
 const leaseReaper = new LeaseReaper({
   executionRepository,
   jobRepository,
@@ -111,7 +118,6 @@ const leaseReaper = new LeaseReaper({
   queueLookup,
   outboxService,
 });
-leaseReaper.start();
 const unsubscribeWorkerRegistrations = await messageBus.subscribe({
   queueName: "control-plane.worker-registrations",
   routingKey: "project.*.worker.registered",
@@ -235,6 +241,7 @@ const port = Number(process.env.PORT ?? 3000);
 app.addHook("onClose", async () => {
   await leaseReaper.stop();
   await retryCoordinator.stop();
+  await schedulerCoordinator.stop();
   await outboxPublisher.stop();
   await unsubscribeExecutionFailed();
   await unsubscribeExecutionSucceeded();
@@ -246,3 +253,7 @@ app.addHook("onClose", async () => {
 });
 
 await app.listen({ host: "0.0.0.0", port });
+outboxPublisher.start();
+schedulerCoordinator.start();
+retryCoordinator.start();
+leaseReaper.start();
