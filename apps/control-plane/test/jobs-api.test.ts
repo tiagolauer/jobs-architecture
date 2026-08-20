@@ -61,6 +61,19 @@ class InMemoryJobRepository implements JobRepository {
     this.jobs.set(job.id, job);
   }
 
+  async cancelNotStarted(projectId: string, jobId: string): Promise<Job | undefined> {
+    const job = await this.findById(projectId, jobId);
+
+    if (!job || (job.status !== JobStatus.PENDING && job.status !== JobStatus.SCHEDULED)) {
+      return undefined;
+    }
+
+    const cancelledJob = { ...job, status: JobStatus.CANCELLED };
+    this.jobs.set(job.id, cancelledJob);
+
+    return cancelledJob;
+  }
+
   async findById(projectId: string, jobId: string): Promise<Job | undefined> {
     const job = this.jobs.get(jobId);
 

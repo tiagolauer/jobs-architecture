@@ -18,9 +18,9 @@ const projectLookup: ProjectLookup = {
   },
 };
 
-class InMemoryJobRepository implements Pick<JobRepository, "findById" | "save"> {
+class InMemoryJobRepository implements Pick<JobRepository, "cancelNotStarted" | "findById"> {
   readonly jobs = new Map<string, Job>();
-  saves = 0;
+  cancellations = 0;
 
   async findById(projectId: string, jobId: string): Promise<Job | undefined> {
     const job = this.jobs.get(jobId);
@@ -28,9 +28,18 @@ class InMemoryJobRepository implements Pick<JobRepository, "findById" | "save"> 
     return job?.projectId === projectId ? job : undefined;
   }
 
-  async save(job: Job): Promise<void> {
-    this.saves += 1;
-    this.jobs.set(job.id, job);
+  async cancelNotStarted(projectId: string, jobId: string): Promise<Job | undefined> {
+    const job = await this.findById(projectId, jobId);
+
+    if (!job || (job.status !== JobStatus.PENDING && job.status !== JobStatus.SCHEDULED)) {
+      return undefined;
+    }
+
+    const cancelledJob = { ...job, status: JobStatus.CANCELLED };
+    this.cancellations += 1;
+    this.jobs.set(job.id, cancelledJob);
+
+    return cancelledJob;
   }
 }
 
@@ -60,7 +69,7 @@ describe("cancelJob", () => {
     const second = await cancelJob({ projectLookup, jobRepository, projectId: project.id, jobId: job.id });
 
     expect(second).toEqual(first);
-    expect(jobRepository.saves).toBe(1);
+    expect(jobRepository.cancellations).toBe(1);
   });
 
   it("returns not found for missing projects and jobs outside the project", async () => {
@@ -81,6 +90,6 @@ describe("cancelJob", () => {
 
     await expect(cancelJob({ projectLookup, jobRepository, projectId: project.id, jobId: job.id }))
       .resolves.toEqual({ ok: false, error: "JOB_NOT_CANCELLABLE" });
-    expect(jobRepository.saves).toBe(0);
+    expect(jobRepository.cancellations).toBe(0);
   });
 });

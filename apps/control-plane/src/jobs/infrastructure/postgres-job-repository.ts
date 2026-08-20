@@ -80,6 +80,18 @@ export class PostgresJobRepository implements JobRepository {
     );
   }
 
+  async cancelNotStarted(projectId: string, jobId: string): Promise<Job | undefined> {
+    const { rows } = await this.database.query<JobRow>(
+      `UPDATE ${JOBS_TABLE}
+      SET status = 'cancelled'
+      WHERE project_id = $1 AND id = $2 AND status IN ('pending', 'scheduled')
+      RETURNING id, project_id, queue_id, type, payload, options, status, scheduled_at, next_attempt_at, created_at`,
+      [projectId, jobId],
+    );
+
+    return rows[0] ? toJob(rows[0]) : undefined;
+  }
+
   async createIdempotently(job: Job, idempotency: IdempotencyRecord): Promise<CreateIdempotentlyResult> {
     const client = await this.database.connect();
 

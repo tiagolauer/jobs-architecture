@@ -15,6 +15,7 @@ export type CreateIdempotentlyResult =
 export interface JobRepository {
   create(job: Job): Promise<void>;
   save(job: Job, database?: DatabaseSession): Promise<void>;
+  cancelNotStarted(projectId: string, jobId: string): Promise<Job | undefined>;
   createIdempotently(job: Job, idempotency: IdempotencyRecord): Promise<CreateIdempotentlyResult>;
   findById(projectId: string, jobId: string): Promise<Job | undefined>;
   findByJobId(jobId: string, database?: DatabaseSession): Promise<Job | undefined>;

@@ -8,6 +8,7 @@ import { executionStartedAtMigration } from "../../src/executions/infrastructure
 import { executionsMigration } from "../../src/executions/infrastructure/executions-migration.js";
 import { PostgresExecutionRepository } from "../../src/executions/infrastructure/postgres-execution-repository.js";
 import { cancelJob } from "../../src/jobs/application/cancel-job.js";
+import type { JobRepository } from "../../src/jobs/application/job-repository.js";
 import { createJob, type Job } from "../../src/jobs/domain/job.js";
 import { JobEventType } from "../../src/jobs/domain/job-event.js";
 import { JobStatus } from "../../src/jobs/domain/job-status.js";
@@ -31,7 +32,7 @@ import {
 } from "../../src/scheduling/infrastructure/scheduled-jobs-due-index-migration.js";
 import { createDatabase } from "../../src/shared/database/factory.js";
 import { migrate } from "../../src/shared/database/migrate.js";
-import type { Database } from "../../src/shared/database/types.js";
+import type { Database, DatabaseSession } from "../../src/shared/database/types.js";
 import { EVENTS_OUTBOX_TABLE, eventsOutboxMigration } from "../../src/shared/outbox/infrastructure/events-outbox-migration.js";
 import { PostgresOutboxRepository } from "../../src/shared/outbox/infrastructure/postgres-outbox-repository.js";
 import { PostgresOutboxService } from "../../src/shared/outbox/infrastructure/postgres-outbox-service.js";
@@ -40,7 +41,17 @@ const TEST_TIMEOUT = 120_000;
 const NOW = new Date("2030-01-01T12:00:00.000Z");
 const LATER = new Date("2030-01-01T14:00:00.000Z");
 const CANCELLATION_NOW = new Date("2029-01-01T12:00:00.000Z");
+const RACE_NOW = new Date("2028-01-01T12:00:00.000Z");
 const describeDocker = isDockerAvailable() ? describe : describe.skip;
+
+const createDeferred = () => {
+  let resolve = (): void => undefined;
+  const promise = new Promise<void>((promiseResolve) => {
+    resolve = promiseResolve;
+  });
+
+  return { promise, resolve };
+};
 
 describeDocker("SchedulerCoordinator", () => {
   let database: Database | undefined;
@@ -216,5 +227,75 @@ describeDocker("SchedulerCoordinator", () => {
     await expect(createCoordinator().runOnce(CANCELLATION_NOW)).resolves.toBe(0);
     await expect(jobRepository.findById(projectId, job.id)).resolves.toMatchObject({ status: JobStatus.CANCELLED });
     await expect(executionRepository.listByJob(job.id)).resolves.toEqual([]);
+  }, TEST_TIMEOUT);
+
+  it("keeps cancellation and scheduler dispatch consistent when they race", async () => {
+    const job = {
+      ...createJob({
+        projectId,
+        queueId,
+        type: "demo.echo",
+        payload: { race: true },
+        scheduledAt: new Date(RACE_NOW.getTime() - 60_000),
+      }),
+      status: JobStatus.SCHEDULED,
+    } as const;
+    await jobRepository.create(job);
+
+    const schedulerClaimed = createDeferred();
+    const releaseScheduler = createDeferred();
+    const cancellationAttempted = createDeferred();
+    const coordinator = new SchedulerCoordinator({
+      jobRepository: {
+        save: (savedJob, database) => jobRepository.save(savedJob, database),
+        claimDueScheduled: async (now, database) => {
+          const claimedJob = await jobRepository.claimDueScheduled(now, database);
+
+          if (claimedJob?.id === job.id) {
+            schedulerClaimed.resolve();
+            await releaseScheduler.promise;
+          }
+
+          return claimedJob;
+        },
+      },
+      queueLookup,
+      executionRepository,
+      jobEventRepository,
+      outboxRepository,
+      outboxService,
+    });
+    const cancellationRepository: Pick<JobRepository, "cancelNotStarted" | "findById" | "save"> = {
+      findById: (ownerProjectId, jobId) => jobRepository.findById(ownerProjectId, jobId),
+      save: async (savedJob: Job, database?: DatabaseSession) => {
+        cancellationAttempted.resolve();
+        await jobRepository.save(savedJob, database);
+      },
+      cancelNotStarted: async (ownerProjectId, jobId) => {
+        cancellationAttempted.resolve();
+        return jobRepository.cancelNotStarted(ownerProjectId, jobId);
+      },
+    };
+
+    const scheduling = coordinator.runOnce(RACE_NOW);
+    await schedulerClaimed.promise;
+    const cancellation = cancelJob({ projectLookup, jobRepository: cancellationRepository, projectId, jobId: job.id });
+    await cancellationAttempted.promise;
+    releaseScheduler.resolve();
+
+    const [cancelResult, processed] = await Promise.all([cancellation, scheduling]);
+    const persistedJob = await jobRepository.findById(projectId, job.id);
+    const executions = await executionRepository.listByJob(job.id);
+
+    if (cancelResult.ok) {
+      expect(processed).toBe(0);
+      expect(persistedJob?.status).toBe(JobStatus.CANCELLED);
+      expect(executions).toEqual([]);
+    } else {
+      expect(cancelResult).toEqual({ ok: false, error: "JOB_NOT_CANCELLABLE" });
+      expect(processed).toBe(1);
+      expect(persistedJob?.status).toBe(JobStatus.QUEUED);
+      expect(executions).toHaveLength(1);
+    }
   }, TEST_TIMEOUT);
 });

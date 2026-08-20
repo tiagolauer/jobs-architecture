@@ -46,6 +46,10 @@ class InMemoryJobRepository implements JobRepository {
     this.jobs.set(job.id, job);
   }
 
+  async cancelNotStarted(): Promise<Job | undefined> {
+    return undefined;
+  }
+
   async createIdempotently(job: Job): Promise<Readonly<{ ok: true; job: Job; created: boolean }>> {
     this.jobs.set(job.id, job);
 
