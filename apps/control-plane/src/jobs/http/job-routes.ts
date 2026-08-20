@@ -4,6 +4,7 @@ import { sendError } from "../../shared/http/error-handler.js";
 import type { ProjectLookup } from "../../projects/application/project-lookup.js";
 import type { QueueLookup } from "../../queues/application/queue-lookup.js";
 import type { ExecutionCoordinator } from "../../executions/application/execution-coordinator.js";
+import { cancelJob } from "../application/cancel-job.js";
 import { getJob } from "../application/get-job.js";
 import type { JobRepository } from "../application/job-repository.js";
 import { submitJob } from "../application/submit-job.js";
@@ -151,5 +152,28 @@ export const registerJobRoutes = (
     }
 
     return toGetResponse(result.job, result.queueName, result.maxAttempts);
+  });
+
+  app.post<{ Params: JobParams }>("/api/v1/projects/:projectId/jobs/:jobId/cancel", async (request, reply) => {
+    if (!isResourceId(request.params.projectId, "prj")) {
+      return sendError(request, reply, 404, "PROJECT_NOT_FOUND");
+    }
+
+    if (!request.params.jobId || !isResourceId(request.params.jobId, "job")) {
+      return sendError(request, reply, 404, "JOB_NOT_FOUND");
+    }
+
+    const result = await cancelJob({
+      projectLookup,
+      jobRepository,
+      projectId: request.params.projectId,
+      jobId: request.params.jobId,
+    });
+
+    if (!result.ok) {
+      return sendError(request, reply, result.error === "JOB_NOT_CANCELLABLE" ? 409 : 404, result.error);
+    }
+
+    return { id: result.job.id, status: result.job.status };
   });
 };

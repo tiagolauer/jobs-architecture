@@ -4,6 +4,10 @@ import { JOB_STATE_TRANSITIONS, canTransitionJob, transitionJob } from "../../sr
 import { JobStatus, type JobStatus as JobStatusValue } from "../../src/jobs/domain/job-status.js";
 
 describe("job state machine", () => {
+  it.each([JobStatus.PENDING, JobStatus.SCHEDULED] as const)("allows cancelling %s jobs", (status) => {
+    expect(transitionJob(status, JobStatus.CANCELLED)).toBe(JobStatus.CANCELLED);
+  });
+
   it("allows every transition in the explicit table", () => {
     for (const [from, destinations] of Object.entries(JOB_STATE_TRANSITIONS) as Array<[
       JobStatusValue,

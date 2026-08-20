@@ -7,6 +7,7 @@ import { executionReliabilityMigration } from "../../src/executions/infrastructu
 import { executionStartedAtMigration } from "../../src/executions/infrastructure/execution-started-at-migration.js";
 import { executionsMigration } from "../../src/executions/infrastructure/executions-migration.js";
 import { PostgresExecutionRepository } from "../../src/executions/infrastructure/postgres-execution-repository.js";
+import { cancelJob } from "../../src/jobs/application/cancel-job.js";
 import { createJob, type Job } from "../../src/jobs/domain/job.js";
 import { JobEventType } from "../../src/jobs/domain/job-event.js";
 import { JobStatus } from "../../src/jobs/domain/job-status.js";
@@ -15,6 +16,7 @@ import { jobRetryLifecycleMigration } from "../../src/jobs/infrastructure/job-re
 import { jobsMigration } from "../../src/jobs/infrastructure/jobs-migration.js";
 import { PostgresJobEventRepository } from "../../src/jobs/infrastructure/postgres-job-event-repository.js";
 import { PostgresJobRepository } from "../../src/jobs/infrastructure/postgres-job-repository.js";
+import { createProjectLookup } from "../../src/projects/application/project-lookup.js";
 import { createProject } from "../../src/projects/domain/project.js";
 import { projectsMigration } from "../../src/projects/infrastructure/projects-migration.js";
 import { PostgresProjectRepository } from "../../src/projects/infrastructure/postgres-project-repository.js";
@@ -37,6 +39,7 @@ import { PostgresOutboxService } from "../../src/shared/outbox/infrastructure/po
 const TEST_TIMEOUT = 120_000;
 const NOW = new Date("2030-01-01T12:00:00.000Z");
 const LATER = new Date("2030-01-01T14:00:00.000Z");
+const CANCELLATION_NOW = new Date("2029-01-01T12:00:00.000Z");
 const describeDocker = isDockerAvailable() ? describe : describe.skip;
 
 describeDocker("SchedulerCoordinator", () => {
@@ -48,6 +51,9 @@ describeDocker("SchedulerCoordinator", () => {
   let outboxRepository: PostgresOutboxRepository;
   let outboxService: PostgresOutboxService;
   let queueLookup: ReturnType<typeof createQueueLookup>;
+  let projectLookup: ReturnType<typeof createProjectLookup>;
+  let projectId: string;
+  let queueId: string;
 
   beforeAll(async () => {
     postgres = await createTestPostgres();
@@ -75,6 +81,7 @@ describeDocker("SchedulerCoordinator", () => {
     outboxRepository = new PostgresOutboxRepository(database);
     outboxService = new PostgresOutboxService(database);
     queueLookup = createQueueLookup(queueRepository);
+    projectLookup = createProjectLookup(projectRepository);
 
     const project = createProject({ slug: "scheduled-jobs" });
     const queue = createQueue({
@@ -88,6 +95,8 @@ describeDocker("SchedulerCoordinator", () => {
     });
     await projectRepository.create(project);
     await queueRepository.create(queue);
+    projectId = project.id;
+    queueId = queue.id;
 
     const createScheduledJob = (scheduledAt: Date): Job => ({
       ...createJob({ projectId: project.id, queueId: queue.id, type: "demo.echo", payload: { ok: true }, scheduledAt }),
@@ -185,5 +194,27 @@ describeDocker("SchedulerCoordinator", () => {
       `SELECT count(*) FROM ${EVENTS_OUTBOX_TABLE}`,
     );
     expect(secondOutbox.rows[0]!.count).toBe("2");
+  }, TEST_TIMEOUT);
+
+  it("ignores a scheduled job cancelled before it becomes due", async () => {
+    const job = {
+      ...createJob({
+        projectId,
+        queueId,
+        type: "demo.echo",
+        payload: { cancelled: true },
+        scheduledAt: new Date(CANCELLATION_NOW.getTime() - 60_000),
+      }),
+      status: JobStatus.SCHEDULED,
+    } as const;
+    await jobRepository.create(job);
+
+    await expect(cancelJob({ projectLookup, jobRepository, projectId, jobId: job.id })).resolves.toMatchObject({
+      ok: true,
+      job: { status: JobStatus.CANCELLED },
+    });
+    await expect(createCoordinator().runOnce(CANCELLATION_NOW)).resolves.toBe(0);
+    await expect(jobRepository.findById(projectId, job.id)).resolves.toMatchObject({ status: JobStatus.CANCELLED });
+    await expect(executionRepository.listByJob(job.id)).resolves.toEqual([]);
   }, TEST_TIMEOUT);
 });

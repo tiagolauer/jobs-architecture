@@ -6,6 +6,7 @@ import { createExecution, type Execution } from "../src/executions/domain/execut
 import { ExecutionStatus } from "../src/executions/domain/execution-status.js";
 import type { JobRepository } from "../src/jobs/application/job-repository.js";
 import { createJob, type Job } from "../src/jobs/domain/job.js";
+import { JobStatus } from "../src/jobs/domain/job-status.js";
 import type {
   CreateProjectRepositoryResult,
   ProjectRepository,
@@ -234,6 +235,74 @@ describe("job HTTP routes", () => {
       scheduledAt: new Date(scheduledAt),
     });
     expect(dispatchedJobIds).toEqual([]);
+  });
+
+  it.each([JobStatus.PENDING, JobStatus.SCHEDULED] as const)("cancels %s jobs idempotently", async (status) => {
+    const projectRepository = new InMemoryProjectRepository();
+    const jobRepository = new InMemoryJobRepository();
+    const project = createProject({ slug: `cancel-${status}` });
+    const job: Job = {
+      ...createJob({ projectId: project.id, queueId: "que_550e8400-e29b-41d4-a716-446655440000", payload: {} }),
+      status,
+    };
+    await projectRepository.create(project);
+    await jobRepository.create(job);
+    const app = buildApp({
+      projectRepository,
+      queueRepository: new InMemoryQueueRepository(),
+      jobRepository,
+      executionCoordinator,
+    });
+    apps.push(app);
+
+    const request = { method: "POST" as const, url: `/api/v1/projects/${project.id}/jobs/${job.id}/cancel` };
+    const first = await app.inject(request);
+    const second = await app.inject(request);
+
+    expect(first.statusCode).toBe(200);
+    expect(first.json()).toEqual({ id: job.id, status: "cancelled" });
+    expect(second.statusCode).toBe(200);
+    expect(second.json()).toEqual(first.json());
+    await expect(jobRepository.findById(project.id, job.id)).resolves.toMatchObject({ status: JobStatus.CANCELLED });
+  });
+
+  it("isolates cancellation by project and rejects jobs that started dispatching", async () => {
+    const projectRepository = new InMemoryProjectRepository();
+    const jobRepository = new InMemoryJobRepository();
+    const owner = createProject({ slug: "cancel-owner" });
+    const otherProject = createProject({ slug: "cancel-other" });
+    const job: Job = {
+      ...createJob({ projectId: owner.id, queueId: "que_550e8400-e29b-41d4-a716-446655440000", payload: {} }),
+      status: JobStatus.QUEUED,
+    };
+    await projectRepository.create(owner);
+    await projectRepository.create(otherProject);
+    await jobRepository.create(job);
+    const app = buildApp({
+      projectRepository,
+      queueRepository: new InMemoryQueueRepository(),
+      jobRepository,
+      executionCoordinator,
+    });
+    apps.push(app);
+
+    const isolated = await app.inject({
+      method: "POST",
+      url: `/api/v1/projects/${otherProject.id}/jobs/${job.id}/cancel`,
+    });
+    const conflict = await app.inject({
+      method: "POST",
+      url: `/api/v1/projects/${owner.id}/jobs/${job.id}/cancel`,
+    });
+
+    expect(isolated.statusCode).toBe(404);
+    expect(isolated.json()).toEqual({
+      error: { code: "JOB_NOT_FOUND", message: "Job not found", requestId: expect.any(String) },
+    });
+    expect(conflict.statusCode).toBe(409);
+    expect(conflict.json()).toEqual({
+      error: { code: "JOB_NOT_CANCELLABLE", message: "Job cannot be cancelled", requestId: expect.any(String) },
+    });
   });
 
   it("returns the original job for repeated submissions with the same idempotency key", async () => {
