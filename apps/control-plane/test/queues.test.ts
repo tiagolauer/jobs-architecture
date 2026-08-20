@@ -56,7 +56,7 @@ class InMemoryQueueRepository implements QueueRepository {
 const jobRepository: JobRepository = {
   create: async (): Promise<void> => undefined,
   save: async (): Promise<void> => undefined,
-  cancelNotStarted: async (): Promise<Job | undefined> => undefined,
+  transitionStatus: async (): Promise<Job | undefined> => undefined,
   createIdempotently: async (job) => ({ ok: true, job, created: true }),
   findById: async (): Promise<Job | undefined> => undefined,
   findByJobId: async (): Promise<Job | undefined> => undefined,

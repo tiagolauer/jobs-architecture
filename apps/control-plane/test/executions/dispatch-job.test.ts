@@ -4,6 +4,7 @@ import type { ExecutionRepository } from "../../src/executions/application/execu
 import type { Execution } from "../../src/executions/domain/execution.js";
 import type { JobRepository } from "../../src/jobs/application/job-repository.js";
 import type { Job } from "../../src/jobs/domain/job.js";
+import type { JobStatus as JobStatusValue } from "../../src/jobs/domain/job-status.js";
 import type { DatabaseSession } from "../../src/shared/database/types.js";
 import type { OutboxRepository } from "../../src/shared/outbox/application/outbox-repository.js";
 import type { OutboxService } from "../../src/shared/outbox/application/outbox-service.js";
@@ -21,8 +22,22 @@ class InMemoryJobRepository implements JobRepository {
     this.jobs.set(job.id, job);
   }
 
-  async cancelNotStarted(): Promise<Job | undefined> {
-    return undefined;
+  async transitionStatus(
+    projectId: string,
+    jobId: string,
+    expectedStatuses: readonly JobStatusValue[],
+    status: JobStatusValue,
+  ): Promise<Job | undefined> {
+    const storedJob = await this.findById(projectId, jobId);
+
+    if (!storedJob || !expectedStatuses.includes(storedJob.status)) {
+      return undefined;
+    }
+
+    const transitionedJob = { ...storedJob, status };
+    this.jobs.set(jobId, transitionedJob);
+
+    return transitionedJob;
   }
 
   async createIdempotently(job: Job): Promise<Readonly<{ ok: true; job: Job; created: boolean }>> {
@@ -95,8 +110,9 @@ describe("dispatchJob", () => {
     const jobEventRepository = new InMemoryJobEventRepository();
     const outboxRepository = new InMemoryOutboxRepository();
     const outboxService = new InMemoryOutboxService();
+    await jobRepository.create(job);
 
-    const executionId = await dispatchJob({
+    const result = await dispatchJob({
       job,
       queueName: "emails",
       jobRepository,
@@ -106,10 +122,15 @@ describe("dispatchJob", () => {
       outboxService,
     });
 
-    expect(executionId).toMatch(/^exe_/);
+    expect(result).toMatchObject({ ok: true, executionId: expect.stringMatching(/^exe_/) });
+
+    if (!result.ok) {
+      throw new Error("Job dispatch should succeed");
+    }
+
     expect(jobRepository.jobs.get(job.id)).toMatchObject({ status: "queued" });
-    expect(executionRepository.executions.get(executionId)).toMatchObject({
-      id: executionId,
+    expect(executionRepository.executions.get(result.executionId)).toMatchObject({
+      id: result.executionId,
       jobId: job.id,
       attempt: 1,
       status: "dispatched",
@@ -118,7 +139,7 @@ describe("dispatchJob", () => {
       expect.objectContaining({
         projectId: job.projectId,
         jobId: job.id,
-        executionId,
+        executionId: result.executionId,
         type: "JOB_QUEUED",
         metadata: { attempt: 1 },
       }),
@@ -128,16 +149,16 @@ describe("dispatchJob", () => {
         id: expect.stringMatching(/^out_/),
         eventType: "execution.requested",
         aggregateType: "execution",
-        aggregateId: executionId,
+        aggregateId: result.executionId,
         projectId: job.projectId,
         payload: {
-          messageId: executionId,
+          messageId: result.executionId,
           messageType: "execution.requested",
           version: 1,
           occurredAt: expect.any(String),
           correlationId: job.id,
           payload: {
-            executionId,
+            executionId: result.executionId,
             jobId: job.id,
             jobType: "email.send",
             queue: "emails",

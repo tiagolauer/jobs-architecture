@@ -21,10 +21,18 @@ type IdempotencyKeyConflictError = Readonly<{
   error: "IDEMPOTENCY_KEY_CONFLICT";
 }>;
 
+type JobNotDispatchableError = Readonly<{
+  ok: false;
+  error: "JOB_NOT_DISPATCHABLE";
+}>;
+
+type DispatchIfPendingResult = JobNotDispatchableError | Readonly<{ ok: true; job: Job }>;
+
 export type SubmitJobResult =
   | ProjectNotFoundError
   | QueueNotFoundError
   | IdempotencyKeyConflictError
+  | JobNotDispatchableError
   | Readonly<{ ok: true; job: Job; queueName: string }>;
 
 export type SubmitJobInput = Readonly<{
@@ -41,19 +49,24 @@ const dispatchIfPending = async (
   queueName: string,
   jobRepository: JobRepository,
   executionCoordinator: ExecutionCoordinator,
-): Promise<Job> => {
+): Promise<DispatchIfPendingResult> => {
   if (job.status !== JobStatus.PENDING) {
-    return job;
+    return { ok: true, job };
   }
 
-  await executionCoordinator.dispatchJob(job, queueName);
+  const dispatch = await executionCoordinator.dispatchJob(job, queueName);
+
+  if (!dispatch.ok) {
+    return dispatch;
+  }
+
   const dispatchedJob = await jobRepository.findById(job.projectId, job.id);
 
   if (!dispatchedJob) {
     throw new Error("Dispatched job was not found");
   }
 
-  return dispatchedJob;
+  return { ok: true, job: dispatchedJob };
 };
 
 export const submitJob = async ({
@@ -100,18 +113,17 @@ export const submitJob = async ({
       return { ok: true, job: result.job, queueName: queue.name };
     }
 
-    return {
-      ok: true,
-      job: await dispatchIfPending(result.job, queue.name, jobRepository, executionCoordinator),
-      queueName: queue.name,
-    };
+    const dispatched = await dispatchIfPending(result.job, queue.name, jobRepository, executionCoordinator);
+
+    return dispatched.ok
+      ? { ok: true, job: dispatched.job, queueName: queue.name }
+      : dispatched;
   }
 
   await jobRepository.create(job);
+  const dispatched = await dispatchIfPending(job, queue.name, jobRepository, executionCoordinator);
 
-  return {
-    ok: true,
-    job: await dispatchIfPending(job, queue.name, jobRepository, executionCoordinator),
-    queueName: queue.name,
-  };
+  return dispatched.ok
+    ? { ok: true, job: dispatched.job, queueName: queue.name }
+    : dispatched;
 };

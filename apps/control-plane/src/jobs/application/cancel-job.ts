@@ -9,7 +9,7 @@ export type CancelJobResult =
 
 export type CancelJobInput = Readonly<{
   projectLookup: ProjectLookup;
-  jobRepository: Pick<JobRepository, "cancelNotStarted" | "findById">;
+  jobRepository: Pick<JobRepository, "findById" | "transitionStatus">;
   projectId: string;
   jobId: string;
 }>;
@@ -26,7 +26,12 @@ export const cancelJob = async ({
     return { ok: false, error: "PROJECT_NOT_FOUND" };
   }
 
-  const cancelledJob = await jobRepository.cancelNotStarted(projectId, jobId);
+  const cancelledJob = await jobRepository.transitionStatus(
+    projectId,
+    jobId,
+    [JobStatus.PENDING, JobStatus.SCHEDULED],
+    JobStatus.CANCELLED,
+  );
 
   if (cancelledJob) {
     return { ok: true, job: cancelledJob };

@@ -12,7 +12,7 @@ import { promoteDueScheduledJob } from "../domain/scheduling-policy.js";
 const DEFAULT_POLL_INTERVAL_MS = 1_000;
 const DEFAULT_BATCH_SIZE = 100;
 
-type SchedulerJobRepository = Pick<JobRepository, "save"> & Readonly<{
+type SchedulerJobRepository = Pick<JobRepository, "transitionStatus"> & Readonly<{
   claimDueScheduled: (now: string, database: DatabaseSession) => Promise<Job | undefined>;
 }>;
 
@@ -56,7 +56,18 @@ export class SchedulerCoordinator {
 
       const dispatch = prepareExecutionDispatch({ job, queueName: queue.name });
 
-      await this.input.jobRepository.save(dispatch.queuedJob, database);
+      const queuedJob = await this.input.jobRepository.transitionStatus(
+        scheduledJob.projectId,
+        scheduledJob.id,
+        [scheduledJob.status],
+        dispatch.queuedJob.status,
+        database,
+      );
+
+      if (!queuedJob) {
+        return 0;
+      }
+
       await this.input.executionRepository.create(dispatch.dispatchedExecution, database);
       await this.input.jobEventRepository.create(dispatch.jobEvent, database);
       await this.input.outboxRepository.create(dispatch.event, database);

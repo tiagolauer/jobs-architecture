@@ -1,4 +1,5 @@
 import type { Job } from "../domain/job.js";
+import type { JobStatus } from "../domain/job-status.js";
 import type { DatabaseSession } from "../../shared/database/types.js";
 
 export type IdempotencyRecord = Readonly<{
@@ -15,7 +16,13 @@ export type CreateIdempotentlyResult =
 export interface JobRepository {
   create(job: Job): Promise<void>;
   save(job: Job, database?: DatabaseSession): Promise<void>;
-  cancelNotStarted(projectId: string, jobId: string): Promise<Job | undefined>;
+  transitionStatus(
+    projectId: string,
+    jobId: string,
+    expectedStatuses: readonly JobStatus[],
+    status: JobStatus,
+    database?: DatabaseSession,
+  ): Promise<Job | undefined>;
   createIdempotently(job: Job, idempotency: IdempotencyRecord): Promise<CreateIdempotentlyResult>;
   findById(projectId: string, jobId: string): Promise<Job | undefined>;
   findByJobId(jobId: string, database?: DatabaseSession): Promise<Job | undefined>;

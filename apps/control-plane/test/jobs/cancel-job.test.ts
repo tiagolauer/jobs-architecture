@@ -18,7 +18,7 @@ const projectLookup: ProjectLookup = {
   },
 };
 
-class InMemoryJobRepository implements Pick<JobRepository, "cancelNotStarted" | "findById"> {
+class InMemoryJobRepository implements Pick<JobRepository, "findById" | "transitionStatus"> {
   readonly jobs = new Map<string, Job>();
   cancellations = 0;
 
@@ -28,18 +28,23 @@ class InMemoryJobRepository implements Pick<JobRepository, "cancelNotStarted" | 
     return job?.projectId === projectId ? job : undefined;
   }
 
-  async cancelNotStarted(projectId: string, jobId: string): Promise<Job | undefined> {
+  async transitionStatus(
+    projectId: string,
+    jobId: string,
+    expectedStatuses: readonly JobStatusValue[],
+    status: JobStatusValue,
+  ): Promise<Job | undefined> {
     const job = await this.findById(projectId, jobId);
 
-    if (!job || (job.status !== JobStatus.PENDING && job.status !== JobStatus.SCHEDULED)) {
+    if (!job || !expectedStatuses.includes(job.status)) {
       return undefined;
     }
 
-    const cancelledJob = { ...job, status: JobStatus.CANCELLED };
+    const transitionedJob = { ...job, status };
     this.cancellations += 1;
-    this.jobs.set(job.id, cancelledJob);
+    this.jobs.set(job.id, transitionedJob);
 
-    return cancelledJob;
+    return transitionedJob;
   }
 }
 

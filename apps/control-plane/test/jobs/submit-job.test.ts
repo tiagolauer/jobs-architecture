@@ -20,7 +20,7 @@ class InMemoryJobRepository implements JobRepository {
     this.jobs.set(job.id, job);
   }
 
-  async cancelNotStarted(): Promise<Job | undefined> {
+  async transitionStatus(): Promise<Job | undefined> {
     return undefined;
   }
 
@@ -64,11 +64,11 @@ class InMemoryExecutionCoordinator implements ExecutionCoordinator {
 
   constructor(private readonly jobRepository: InMemoryJobRepository) {}
 
-  async dispatchJob(job: Job): Promise<string> {
+  async dispatchJob(job: Job): Promise<Readonly<{ ok: true; executionId: string }>> {
     this.dispatchedJobIds.push(job.id);
     await this.jobRepository.save({ ...job, status: JobStatus.QUEUED });
 
-    return "exe_550e8400-e29b-41d4-a716-446655440000";
+    return { ok: true, executionId: "exe_550e8400-e29b-41d4-a716-446655440000" };
   }
 }
 

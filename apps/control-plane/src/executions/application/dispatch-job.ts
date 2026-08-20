@@ -22,6 +22,10 @@ export type DispatchJobInput = Readonly<{
   outboxService: OutboxService;
 }>;
 
+export type DispatchJobResult =
+  | Readonly<{ ok: false; error: "JOB_NOT_DISPATCHABLE" }>
+  | Readonly<{ ok: true; executionId: string }>;
+
 export type PrepareExecutionDispatchInput = Readonly<{
   job: Job;
   queueName: string;
@@ -86,15 +90,30 @@ export const dispatchJob = async ({
   jobEventRepository,
   outboxRepository,
   outboxService,
-}: DispatchJobInput): Promise<string> => {
+}: DispatchJobInput): Promise<DispatchJobResult> => {
   const { execution, queuedJob, dispatchedExecution, event, jobEvent } = prepareExecutionDispatch({ job, queueName });
 
-  await outboxService.transaction(async (database) => {
-    await jobRepository.save(queuedJob, database);
+  const dispatched = await outboxService.transaction(async (database) => {
+    const transitionedJob = await jobRepository.transitionStatus(
+      job.projectId,
+      job.id,
+      [job.status],
+      queuedJob.status,
+      database,
+    );
+
+    if (!transitionedJob) {
+      return false;
+    }
+
     await executionRepository.create(dispatchedExecution, database);
     await jobEventRepository.create(jobEvent, database);
     await outboxRepository.create(event, database);
+
+    return true;
   });
 
-  return execution.id;
+  return dispatched
+    ? { ok: true, executionId: execution.id }
+    : { ok: false, error: "JOB_NOT_DISPATCHABLE" };
 };

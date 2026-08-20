@@ -46,7 +46,7 @@ class InMemoryJobRepository implements JobRepository {
     this.jobs.set(job.id, job);
   }
 
-  async cancelNotStarted(): Promise<Job | undefined> {
+  async transitionStatus(): Promise<Job | undefined> {
     return undefined;
   }
 

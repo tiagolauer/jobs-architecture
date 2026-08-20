@@ -3,11 +3,11 @@ import type { JobEventRepository } from "../../jobs/application/job-event-reposi
 import type { Job } from "../../jobs/domain/job.js";
 import type { OutboxRepository } from "../../shared/outbox/application/outbox-repository.js";
 import type { OutboxService } from "../../shared/outbox/application/outbox-service.js";
-import { dispatchJob } from "./dispatch-job.js";
+import { dispatchJob, type DispatchJobResult } from "./dispatch-job.js";
 import type { ExecutionRepository } from "./execution-repository.js";
 
 export type ExecutionCoordinator = Readonly<{
-  dispatchJob: (job: Job, queueName: string) => Promise<string>;
+  dispatchJob: (job: Job, queueName: string) => Promise<DispatchJobResult>;
 }>;
 
 export type CreateExecutionCoordinatorInput = Readonly<{

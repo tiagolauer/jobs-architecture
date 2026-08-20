@@ -111,8 +111,8 @@ describeDocker("job reliability event history", () => {
     return { job, queue };
   };
 
-  const dispatch = (job: Job, queue: Queue, repository: OutboxRepository = outboxRepository): Promise<string> =>
-    dispatchJob({
+  const dispatch = async (job: Job, queue: Queue, repository: OutboxRepository = outboxRepository): Promise<string> => {
+    const result = await dispatchJob({
       job,
       queueName: queue.name,
       jobRepository,
@@ -121,6 +121,13 @@ describeDocker("job reliability event history", () => {
       outboxRepository: repository,
       outboxService,
     });
+
+    if (!result.ok) {
+      throw new Error(result.error);
+    }
+
+    return result.executionId;
+  };
 
   const startExecution = async (job: Job, executionId: string, leaseDurationMs = 30_000): Promise<void> => {
     await waitForClock();

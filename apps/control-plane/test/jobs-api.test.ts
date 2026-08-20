@@ -6,7 +6,7 @@ import { createExecution, type Execution } from "../src/executions/domain/execut
 import { ExecutionStatus } from "../src/executions/domain/execution-status.js";
 import type { JobRepository } from "../src/jobs/application/job-repository.js";
 import { createJob, type Job } from "../src/jobs/domain/job.js";
-import { JobStatus } from "../src/jobs/domain/job-status.js";
+import { JobStatus, type JobStatus as JobStatusValue } from "../src/jobs/domain/job-status.js";
 import type {
   CreateProjectRepositoryResult,
   ProjectRepository,
@@ -61,17 +61,22 @@ class InMemoryJobRepository implements JobRepository {
     this.jobs.set(job.id, job);
   }
 
-  async cancelNotStarted(projectId: string, jobId: string): Promise<Job | undefined> {
+  async transitionStatus(
+    projectId: string,
+    jobId: string,
+    expectedStatuses: readonly JobStatusValue[],
+    status: JobStatusValue,
+  ): Promise<Job | undefined> {
     const job = await this.findById(projectId, jobId);
 
-    if (!job || (job.status !== JobStatus.PENDING && job.status !== JobStatus.SCHEDULED)) {
+    if (!job || !expectedStatuses.includes(job.status)) {
       return undefined;
     }
 
-    const cancelledJob = { ...job, status: JobStatus.CANCELLED };
-    this.jobs.set(job.id, cancelledJob);
+    const transitionedJob = { ...job, status };
+    this.jobs.set(job.id, transitionedJob);
 
-    return cancelledJob;
+    return transitionedJob;
   }
 
   async findById(projectId: string, jobId: string): Promise<Job | undefined> {
@@ -128,7 +133,7 @@ class InMemoryExecutionRepository implements ExecutionRepository {
 }
 
 const executionCoordinator: ExecutionCoordinator = {
-  dispatchJob: async () => "exe_550e8400-e29b-41d4-a716-446655440000",
+  dispatchJob: async () => ({ ok: true, executionId: "exe_550e8400-e29b-41d4-a716-446655440000" }),
 };
 
 describe("job HTTP routes", () => {
@@ -229,7 +234,7 @@ describe("job HTTP routes", () => {
         dispatchJob: async (job) => {
           dispatchedJobIds.push(job.id);
 
-          return "exe_550e8400-e29b-41d4-a716-446655440000";
+          return { ok: true, executionId: "exe_550e8400-e29b-41d4-a716-446655440000" };
         },
       },
     });

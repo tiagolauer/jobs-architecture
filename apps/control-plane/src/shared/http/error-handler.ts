@@ -5,6 +5,7 @@ export type PublicErrorCode =
   | "QUEUE_NOT_FOUND"
   | "JOB_NOT_FOUND"
   | "JOB_NOT_CANCELLABLE"
+  | "JOB_NOT_DISPATCHABLE"
   | "EXECUTION_NOT_FOUND"
   | "PROJECT_SLUG_ALREADY_EXISTS"
   | "QUEUE_NAME_ALREADY_EXISTS"
@@ -18,6 +19,7 @@ const messages: Readonly<Record<PublicErrorCode, string>> = {
   QUEUE_NOT_FOUND: "Queue not found",
   JOB_NOT_FOUND: "Job not found",
   JOB_NOT_CANCELLABLE: "Job cannot be cancelled",
+  JOB_NOT_DISPATCHABLE: "Job cannot be dispatched",
   EXECUTION_NOT_FOUND: "Execution not found",
   PROJECT_SLUG_ALREADY_EXISTS: "Project slug already exists",
   QUEUE_NAME_ALREADY_EXISTS: "Queue name already exists",

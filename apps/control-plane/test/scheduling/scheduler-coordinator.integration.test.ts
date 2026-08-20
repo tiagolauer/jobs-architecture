@@ -32,7 +32,7 @@ import {
 } from "../../src/scheduling/infrastructure/scheduled-jobs-due-index-migration.js";
 import { createDatabase } from "../../src/shared/database/factory.js";
 import { migrate } from "../../src/shared/database/migrate.js";
-import type { Database, DatabaseSession } from "../../src/shared/database/types.js";
+import type { Database } from "../../src/shared/database/types.js";
 import { EVENTS_OUTBOX_TABLE, eventsOutboxMigration } from "../../src/shared/outbox/infrastructure/events-outbox-migration.js";
 import { PostgresOutboxRepository } from "../../src/shared/outbox/infrastructure/postgres-outbox-repository.js";
 import { PostgresOutboxService } from "../../src/shared/outbox/infrastructure/postgres-outbox-service.js";
@@ -247,7 +247,8 @@ describeDocker("SchedulerCoordinator", () => {
     const cancellationAttempted = createDeferred();
     const coordinator = new SchedulerCoordinator({
       jobRepository: {
-        save: (savedJob, database) => jobRepository.save(savedJob, database),
+        transitionStatus: (ownerProjectId, jobId, expectedStatuses, status, database) =>
+          jobRepository.transitionStatus(ownerProjectId, jobId, expectedStatuses, status, database),
         claimDueScheduled: async (now, database) => {
           const claimedJob = await jobRepository.claimDueScheduled(now, database);
 
@@ -265,15 +266,11 @@ describeDocker("SchedulerCoordinator", () => {
       outboxRepository,
       outboxService,
     });
-    const cancellationRepository: Pick<JobRepository, "cancelNotStarted" | "findById" | "save"> = {
+    const cancellationRepository: Pick<JobRepository, "findById" | "transitionStatus"> = {
       findById: (ownerProjectId, jobId) => jobRepository.findById(ownerProjectId, jobId),
-      save: async (savedJob: Job, database?: DatabaseSession) => {
+      transitionStatus: async (ownerProjectId, jobId, expectedStatuses, status, database) => {
         cancellationAttempted.resolve();
-        await jobRepository.save(savedJob, database);
-      },
-      cancelNotStarted: async (ownerProjectId, jobId) => {
-        cancellationAttempted.resolve();
-        return jobRepository.cancelNotStarted(ownerProjectId, jobId);
+        return jobRepository.transitionStatus(ownerProjectId, jobId, expectedStatuses, status, database);
       },
     };
 

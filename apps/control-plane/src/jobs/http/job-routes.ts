@@ -123,7 +123,11 @@ export const registerJobRoutes = (
       });
 
       if (!result.ok) {
-        return sendError(request, reply, result.error === "IDEMPOTENCY_KEY_CONFLICT" ? 409 : 404, result.error);
+        const statusCode = result.error === "IDEMPOTENCY_KEY_CONFLICT" || result.error === "JOB_NOT_DISPATCHABLE"
+          ? 409
+          : 404;
+
+        return sendError(request, reply, statusCode, result.error);
       }
 
       return reply.code(201).send(toResponse(result.job, result.queueName));
