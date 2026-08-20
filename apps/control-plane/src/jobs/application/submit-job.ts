@@ -87,6 +87,7 @@ export const submitJob = async ({
         queue: queue.name,
         payload: job.payload,
         options: job.options,
+        scheduledAt: job.scheduledAt,
       }),
       createdAt: job.createdAt,
     });

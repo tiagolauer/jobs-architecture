@@ -16,6 +16,7 @@ export type Job = Readonly<{
   type: string;
   queue: string;
   status: string;
+  scheduledAt: string | null;
   createdAt: string;
 }>;
 

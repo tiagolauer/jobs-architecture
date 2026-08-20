@@ -26,7 +26,7 @@ export type Job = Readonly<{
   payload: JsonValue;
   options: JobOptions;
   status: JobStatusValue;
-  scheduledAt: string | null;
+  scheduledAt: Date | null;
   nextAttemptAt: string | null;
   createdAt: string;
 }>;
@@ -37,11 +37,11 @@ export type CreateJobInput = Readonly<{
   type?: string;
   payload: JsonValue;
   options?: JobOptions;
-  scheduledAt?: string | null;
+  scheduledAt?: Date | null;
 }>;
 
-const isFuture = (scheduledAt: string | null, now: Date): boolean =>
-  scheduledAt !== null && Date.parse(scheduledAt) > now.getTime();
+const isFuture = (scheduledAt: Date | null, now: Date): boolean =>
+  scheduledAt !== null && scheduledAt.getTime() > now.getTime();
 
 export const createJob = ({
   projectId,
@@ -52,6 +52,7 @@ export const createJob = ({
   scheduledAt = null,
 }: CreateJobInput): Job => {
   const now = new Date();
+  const scheduledAtUtc = scheduledAt === null ? null : new Date(scheduledAt.getTime());
 
   return {
     id: createId("job"),
@@ -60,8 +61,8 @@ export const createJob = ({
     type,
     payload,
     options,
-    status: isFuture(scheduledAt, now) ? JobStatus.SCHEDULED : JobStatus.PENDING,
-    scheduledAt,
+    status: isFuture(scheduledAtUtc, now) ? JobStatus.SCHEDULED : JobStatus.PENDING,
+    scheduledAt: scheduledAtUtc,
     nextAttemptAt: null,
     createdAt: now.toISOString(),
   };

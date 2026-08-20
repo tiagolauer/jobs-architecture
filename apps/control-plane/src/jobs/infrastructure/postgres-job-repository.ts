@@ -32,7 +32,7 @@ const toJob = (row: JobRow): Job => ({
   payload: row.payload,
   options: row.options,
   status: row.status,
-  scheduledAt: row.scheduled_at?.toISOString() ?? null,
+  scheduledAt: row.scheduled_at === null ? null : new Date(row.scheduled_at.getTime()),
   nextAttemptAt: row.next_attempt_at?.toISOString() ?? null,
   createdAt: row.created_at.toISOString(),
 });
@@ -49,7 +49,7 @@ const insertJob = async (database: Database | PoolClient, job: Job): Promise<voi
       JSON.stringify(job.payload),
       JSON.stringify(job.options),
       job.status,
-      job.scheduledAt,
+      job.scheduledAt?.toISOString() ?? null,
       job.nextAttemptAt,
       job.createdAt,
     ],

@@ -189,6 +189,53 @@ describe("job HTTP routes", () => {
     expect(queueDefaultFound.json()).toMatchObject({ nextAttemptAt: null, maxAttempts: 3 });
   });
 
+  it("keeps future jobs scheduled without dispatching them", async () => {
+    const projectRepository = new InMemoryProjectRepository();
+    const queueRepository = new InMemoryQueueRepository();
+    const jobRepository = new InMemoryJobRepository();
+    const project = createProject({ slug: "scheduled-jobs" });
+    const queue = createQueue({
+      projectId: project.id,
+      name: "scheduled",
+      concurrency: 1,
+      maxAttempts: 3,
+      timeoutMs: 30_000,
+      retryPolicy: { strategy: "fixed", baseDelayMs: 0 },
+      enabled: true,
+    });
+    const dispatchedJobIds: string[] = [];
+    const scheduledAt = new Date(Date.now() + 60_000).toISOString();
+    await projectRepository.create(project);
+    await queueRepository.create(queue);
+    const app = buildApp({
+      projectRepository,
+      queueRepository,
+      jobRepository,
+      executionCoordinator: {
+        dispatchJob: async (job) => {
+          dispatchedJobIds.push(job.id);
+
+          return "exe_550e8400-e29b-41d4-a716-446655440000";
+        },
+      },
+    });
+    apps.push(app);
+
+    const response = await app.inject({
+      method: "POST",
+      url: `/api/v1/projects/${project.id}/jobs`,
+      payload: { type: "email.send", queue: queue.name, payload: {}, scheduledAt },
+    });
+
+    expect(response.statusCode).toBe(201);
+    expect(response.json()).toMatchObject({ status: "scheduled", scheduledAt });
+    const job = response.json<{ id: string }>();
+    await expect(jobRepository.findById(project.id, job.id)).resolves.toMatchObject({
+      scheduledAt: new Date(scheduledAt),
+    });
+    expect(dispatchedJobIds).toEqual([]);
+  });
+
   it("returns the original job for repeated submissions with the same idempotency key", async () => {
     const projectRepository = new InMemoryProjectRepository();
     const queueRepository = new InMemoryQueueRepository();

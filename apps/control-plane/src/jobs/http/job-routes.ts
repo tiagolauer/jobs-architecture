@@ -19,6 +19,7 @@ type CreateJobBody = Readonly<{
   queue: string;
   payload: JsonValue;
   options?: JobOptions;
+  scheduledAt?: string | null;
 }>;
 
 type RegisterJobRoutesDependencies = Readonly<{
@@ -36,6 +37,9 @@ const jobBodySchema = {
     type: { type: "string", minLength: 1 },
     queue: { type: "string", minLength: 1 },
     payload: {},
+    scheduledAt: {
+      anyOf: [{ type: "string", format: "date-time" }, { type: "null" }],
+    },
     options: {
       type: "object",
       additionalProperties: false,
@@ -47,11 +51,15 @@ const jobBodySchema = {
   },
 };
 
-const toResponse = (job: Readonly<{ id: string; type: string; status: string; createdAt: string }>, queue: string) => ({
+const toResponse = (
+  job: Readonly<{ id: string; type: string; status: string; scheduledAt: Date | null; createdAt: string }>,
+  queue: string,
+) => ({
   id: job.id,
   type: job.type,
   status: job.status,
   queue,
+  scheduledAt: job.scheduledAt?.toISOString() ?? null,
   createdAt: job.createdAt,
 });
 
@@ -60,6 +68,7 @@ const toGetResponse = (
     id: string;
     type: string;
     status: string;
+    scheduledAt: Date | null;
     nextAttemptAt: string | null;
     createdAt: string;
   }>,
@@ -89,6 +98,13 @@ export const registerJobRoutes = (
         return sendError(request, reply, 400, "VALIDATION_ERROR");
       }
 
+      const scheduledAt =
+        request.body.scheduledAt === undefined
+          ? undefined
+          : request.body.scheduledAt === null
+            ? null
+            : new Date(request.body.scheduledAt);
+
       const result = await submitJob({
         projectLookup,
         queueLookup,
@@ -101,6 +117,7 @@ export const registerJobRoutes = (
           type: request.body.type,
           payload: request.body.payload,
           options: request.body.options,
+          scheduledAt,
         },
       });
 

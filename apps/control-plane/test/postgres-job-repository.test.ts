@@ -64,7 +64,7 @@ describe("PostgresJobRepository", () => {
       projectId: project.id,
       queueId: queue.id,
       payload: { recipient: "ada@example.com" },
-      scheduledAt: "2030-01-01T00:00:00.000Z",
+      scheduledAt: new Date("2030-01-01T00:00:00.000Z"),
     });
 
     await projectRepository.create(project);

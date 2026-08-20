@@ -119,10 +119,34 @@ describe("submitJob", () => {
     expect(executionCoordinator.dispatchedJobIds).toEqual([result.job.id]);
   });
 
+  it.each([
+    ["past", -1_000],
+    ["current", 0],
+  ] as const)("dispatches jobs scheduled for the %s time", async (_label, offsetMs) => {
+    const jobRepository = new InMemoryJobRepository();
+    const executionCoordinator = new InMemoryExecutionCoordinator(jobRepository);
+    const scheduledAt = new Date(Date.now() + offsetMs);
+    const result = await submitJob({
+      projectLookup,
+      queueLookup,
+      jobRepository,
+      executionCoordinator,
+      job: {
+        projectId: project.id,
+        queueName: queue.name,
+        payload: { recipient: "ada@example.com" },
+        scheduledAt,
+      },
+    });
+
+    expect(result).toMatchObject({ ok: true, job: { status: JobStatus.QUEUED, scheduledAt } });
+    expect(executionCoordinator.dispatchedJobIds).toHaveLength(1);
+  });
+
   it("persists future jobs as scheduled", async () => {
     const jobRepository = new InMemoryJobRepository();
     const executionCoordinator = new InMemoryExecutionCoordinator(jobRepository);
-    const scheduledAt = "2030-01-01T00:00:00.000Z";
+    const scheduledAt = new Date(Date.now() + 60_000);
     const result = await submitJob({
       projectLookup,
       queueLookup,
@@ -152,6 +176,32 @@ describe("submitJob", () => {
 
     expect(first).toEqual(second);
     expect(executionCoordinator.dispatchedJobIds).toHaveLength(1);
+  });
+
+  it("rejects an idempotency key reused with a different schedule", async () => {
+    const jobRepository = new InMemoryJobRepository();
+    const executionCoordinator = new InMemoryExecutionCoordinator(jobRepository);
+    const submitAt = async (scheduledAt: Date) =>
+      submitJob({
+        projectLookup,
+        queueLookup,
+        jobRepository,
+        executionCoordinator,
+        idempotencyKey: "email-ada-scheduled",
+        job: {
+          projectId: project.id,
+          queueName: queue.name,
+          payload: { recipient: "ada@example.com" },
+          scheduledAt,
+        },
+      });
+
+    await submitAt(new Date(Date.now() + 60_000));
+
+    await expect(submitAt(new Date(Date.now() + 120_000))).resolves.toEqual({
+      ok: false,
+      error: "IDEMPOTENCY_KEY_CONFLICT",
+    });
   });
 
   it("does not submit a job to a queue outside its project", async () => {

@@ -6,6 +6,7 @@ type JobRequestHashInput = Readonly<{
   queue: string;
   payload: JsonValue;
   options?: JobOptions;
+  scheduledAt?: Date | null;
 }>;
 
 const isJsonObject = (value: JsonValue): value is JsonObject =>
@@ -26,13 +27,22 @@ const canonicalizeJson = (value: JsonValue): string => {
   return JSON.stringify(value);
 };
 
-export const hashJobRequest = ({ type, queue, payload, options }: JobRequestHashInput): string => {
+export const hashJobRequest = ({ type, queue, payload, options, scheduledAt }: JobRequestHashInput): string => {
   const normalizedOptions = {
     ...(options?.maxAttempts === undefined ? {} : { maxAttempts: options.maxAttempts }),
     ...(options?.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
   };
+  const scheduledAtUtc = scheduledAt?.toISOString();
 
   return createHash("sha256")
-    .update(canonicalizeJson({ type, queue, payload, options: normalizedOptions }))
+    .update(
+      canonicalizeJson({
+        type,
+        queue,
+        payload,
+        options: normalizedOptions,
+        ...(scheduledAtUtc === undefined ? {} : { scheduledAt: scheduledAtUtc }),
+      }),
+    )
     .digest("hex");
 };
