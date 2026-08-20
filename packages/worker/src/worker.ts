@@ -1,0 +1,60 @@
+import { randomUUID } from "node:crypto";
+import { HandlerRegistry, type JobHandler } from "./handler-registry.js";
+import { WorkerRuntime, type WorkerState } from "./runtime.js";
+import { RabbitMqWorkerTransport, type WorkerTransport } from "./transport.js";
+
+export type CreateWorkerInput = Readonly<{
+  projectId: string;
+  name: string;
+  queues: readonly string[];
+  transport?: WorkerTransport;
+  heartbeatIntervalMs?: number;
+  gracePeriodMs?: number;
+  reportRetryDelaysMs?: readonly number[];
+  sleep?: (delayMs: number) => Promise<void>;
+}>;
+
+export type Worker = Readonly<{
+  handle(jobType: string, handler: JobHandler): Worker;
+  start(): Promise<void>;
+  shutdown(): Promise<void>;
+  state(): WorkerState;
+  capabilities(): readonly string[];
+}>;
+
+export const createWorker = ({
+  projectId,
+  name,
+  queues,
+  transport,
+  heartbeatIntervalMs,
+  gracePeriodMs,
+  reportRetryDelaysMs,
+  sleep,
+}: CreateWorkerInput): Worker => {
+  const registry = new HandlerRegistry();
+  const runtime = new WorkerRuntime({
+    workerId: `wrk_${randomUUID()}`,
+    projectId,
+    name,
+    queues,
+    registry,
+    transport: transport ?? new RabbitMqWorkerTransport({ url: process.env.RABBITMQ_URL ?? "" }),
+    heartbeatIntervalMs,
+    gracePeriodMs,
+    reportRetryDelaysMs,
+    sleep,
+  });
+  const worker: Worker = {
+    handle: (jobType, handler) => {
+      registry.register(jobType, handler);
+      return worker;
+    },
+    start: async () => runtime.start(),
+    shutdown: async () => runtime.shutdown(),
+    state: () => runtime.state,
+    capabilities: () => registry.capabilities,
+  };
+
+  return worker;
+};

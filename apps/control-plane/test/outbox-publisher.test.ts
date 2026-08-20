@@ -1,0 +1,80 @@
+import { describe, expect, it } from "vitest";
+import type { MessageBus, MessageEnvelope, Subscription } from "@jobs-architecture/protocol";
+import { OutboxPublisher } from "../src/shared/outbox/application/outbox-publisher.js";
+import type { OutboxPublisherRepository, OutboxPublishResult } from "../src/shared/outbox/application/outbox-repository.js";
+import type { OutboxEvent } from "../src/shared/outbox/domain/outbox-event.js";
+
+const event: OutboxEvent = {
+  id: "out_1",
+  eventType: "execution.requested",
+  aggregateType: "execution",
+  aggregateId: "exe_1",
+  projectId: "prj_1",
+  payload: {
+    messageId: "exe_1",
+    messageType: "execution.requested",
+    version: 1,
+    occurredAt: "2026-08-20T12:00:00.000Z",
+    correlationId: "job_1",
+    payload: {
+      executionId: "exe_1",
+      jobId: "job_1",
+      jobType: "email.send",
+      queue: "emails",
+      attempt: 1,
+      leaseId: "lease_1",
+      fencingToken: 1,
+      payload: { recipient: "ada@example.com" },
+    },
+  },
+  createdAt: "2026-08-20T12:00:00.000Z",
+  publishedAt: null,
+  publishAttempts: 0,
+  lastError: null,
+};
+
+class StubOutboxPublisherRepository implements OutboxPublisherRepository {
+  limit: number | undefined;
+
+  async publishBatch(
+    limit: number,
+    publish: (outboxEvent: OutboxEvent) => Promise<void>,
+  ): Promise<OutboxPublishResult> {
+    this.limit = limit;
+    await publish(event);
+
+    return { claimed: 1, published: 1, failed: 0 };
+  }
+}
+
+class StubMessageBus implements MessageBus {
+  readonly published: Array<Readonly<{ routingKey: string; message: MessageEnvelope<unknown, string> }>> = [];
+
+  async publish<TPayload>(routingKey: string, message: MessageEnvelope<TPayload, string>): Promise<void> {
+    this.published.push({ routingKey, message });
+  }
+
+  async subscribe<TPayload>(_subscription: Subscription<TPayload>): Promise<() => Promise<void>> {
+    return async () => undefined;
+  }
+
+  async close(): Promise<void> {}
+}
+
+describe("OutboxPublisher", () => {
+  it("publishes execution requests in batches of 100", async () => {
+    const outboxRepository = new StubOutboxPublisherRepository();
+    const messageBus = new StubMessageBus();
+    const publisher = new OutboxPublisher(outboxRepository, messageBus);
+
+    await expect(publisher.publishBatch()).resolves.toEqual({ claimed: 1, published: 1, failed: 0 });
+
+    expect(outboxRepository.limit).toBe(100);
+    expect(messageBus.published).toEqual([
+      {
+        routingKey: "project.prj_1.queue.emails",
+        message: event.payload,
+      },
+    ]);
+  });
+});

@@ -1,0 +1,535 @@
+import { describe, expect, it, vi } from "vitest";
+import type {
+  ExecutionRequestedPayload,
+  MessageAcknowledgement,
+  MessageEnvelope,
+  Subscription,
+} from "@jobs-architecture/protocol";
+import { UNSUPPORTED_JOB_TYPE } from "../src/handler-registry.js";
+import { NonRetryableError } from "../src/index.js";
+import type { WorkerTransport } from "../src/transport.js";
+import { createWorker } from "../src/worker.js";
+
+class InMemoryWorkerTransport implements WorkerTransport {
+  connected = false;
+  closed = false;
+  unsubscribed = false;
+  readonly acknowledgements: string[] = [];
+  readonly published: Array<Readonly<{ routingKey: string; message: MessageEnvelope<unknown, string> }>> = [];
+  readonly publishAttempts: Array<Readonly<{ routingKey: string; message: MessageEnvelope<unknown, string> }>> = [];
+  private subscription: Subscription<ExecutionRequestedPayload> | undefined;
+
+  constructor(private terminalFailuresRemaining = 0) {}
+
+  async connect(): Promise<void> {
+    this.connected = true;
+  }
+
+  async publish<TPayload>(routingKey: string, message: MessageEnvelope<TPayload, string>): Promise<void> {
+    this.publishAttempts.push({ routingKey, message });
+    if (
+      this.terminalFailuresRemaining > 0
+      && (message.messageType === "execution.succeeded" || message.messageType === "execution.failed")
+    ) {
+      this.terminalFailuresRemaining -= 1;
+      throw new Error("RabbitMQ unavailable");
+    }
+    this.published.push({ routingKey, message });
+  }
+
+  async subscribe<TPayload>(subscription: Subscription<TPayload>): Promise<() => Promise<void>> {
+    this.subscription = subscription as unknown as Subscription<ExecutionRequestedPayload>;
+
+    return async () => {
+      this.unsubscribed = true;
+    };
+  }
+
+  async close(): Promise<void> {
+    this.closed = true;
+  }
+
+  async deliver(payload: unknown): Promise<void> {
+    if (!this.subscription) {
+      throw new Error("Worker is not subscribed");
+    }
+
+    const acknowledgement: MessageAcknowledgement = {
+      ack: () => this.acknowledgements.push("ack"),
+      nack: () => this.acknowledgements.push("nack"),
+    };
+
+    try {
+      const parsedPayload = this.subscription.parsePayload(payload);
+      await this.subscription.onMessage({
+        messageId: "msg_001",
+        messageType: "execution.requested",
+        version: 1,
+        occurredAt: "2026-08-15T12:00:00.000Z",
+        correlationId: parsedPayload.jobId,
+        payload: parsedPayload,
+      }, acknowledgement);
+    } catch {
+      acknowledgement.nack();
+    }
+  }
+}
+
+const requestedExecution: ExecutionRequestedPayload = {
+  executionId: "exe_001",
+  jobId: "job_001",
+  jobType: "email.send",
+  queue: "emails",
+  attempt: 2,
+  leaseId: "lease_002",
+  fencingToken: 2,
+  payload: { recipient: "ada@example.com" },
+};
+
+describe("worker runtime", () => {
+  it("emits the exact version 1 registration payload when it starts", async () => {
+    const transport = new InMemoryWorkerTransport();
+    const worker = createWorker({
+      projectId: "prj_example",
+      name: "email-worker",
+      queues: ["emails"],
+      transport,
+    });
+
+    worker.handle("email.send", async () => null);
+    await worker.start();
+    await worker.shutdown();
+
+    const registration = transport.published[0];
+
+    expect(registration?.routingKey).toBe("project.prj_example.worker.registered");
+    expect(registration?.message.payload).toEqual({
+      workerId: expect.stringMatching(/^wrk_/),
+      name: "email-worker",
+      queues: ["emails"],
+      capabilities: ["email.send"],
+      runtimeVersion: process.version,
+    });
+  });
+
+  it("registers, executes a handler with its execution context, reports success, and shuts down", async () => {
+    const transport = new InMemoryWorkerTransport();
+    const publishedBeforeHandler: string[][] = [];
+    const received: Array<Readonly<{ payload: ExecutionRequestedPayload["payload"]; executionId: string; jobId: string; attempt: number; fencingToken: number }>> = [];
+    const handler = async (payload: ExecutionRequestedPayload["payload"], context: Readonly<{
+      executionId: string;
+      jobId: string;
+      attempt: number;
+      fencingToken: number;
+    }>) => {
+      publishedBeforeHandler.push(transport.published.map(({ message }) => message.messageType));
+      received.push({ payload, ...context });
+
+      return { delivered: true };
+    };
+    const worker = createWorker({
+      projectId: "prj_example",
+      name: "email-worker",
+      queues: ["emails"],
+      transport,
+    });
+
+    worker.handle("email.send", handler);
+    await worker.start();
+    await transport.deliver(requestedExecution);
+    await worker.shutdown();
+
+    expect(transport.connected).toBe(true);
+    expect(publishedBeforeHandler).toEqual([["worker.registered", "execution.started"]]);
+    expect(received).toEqual([{
+      payload: { recipient: "ada@example.com" },
+      executionId: "exe_001",
+      jobId: "job_001",
+      attempt: 2,
+      fencingToken: 2,
+    }]);
+    expect(transport.published.map(({ message }) => message.messageType)).toEqual([
+      "worker.registered",
+      "execution.started",
+      "execution.succeeded",
+    ]);
+    expect(transport.published[1]?.message).toMatchObject({
+      correlationId: "job_001",
+      payload: {
+        executionId: "exe_001",
+        jobId: "job_001",
+        workerId: expect.stringMatching(/^wrk_/),
+        startedAt: expect.any(String),
+      },
+    });
+    expect(transport.published[1]?.routingKey).toBe("project.prj_example.execution.started");
+    expect(transport.published.at(-1)?.message).toMatchObject({
+      payload: {
+        executionId: "exe_001",
+        result: { delivered: true },
+      },
+    });
+    expect(transport.unsubscribed).toBe(true);
+    expect(transport.closed).toBe(true);
+  });
+
+  it("nacks an invalid request without invoking its handler", async () => {
+    const transport = new InMemoryWorkerTransport();
+    let handlerCalls = 0;
+    const worker = createWorker({
+      projectId: "prj_example",
+      name: "email-worker",
+      queues: ["emails"],
+      transport,
+    });
+
+    worker.handle("email.send", async () => {
+      handlerCalls += 1;
+      return null;
+    });
+    await worker.start();
+    await transport.deliver({ ...requestedExecution, attempt: 0 });
+    await worker.shutdown();
+
+    expect(handlerCalls).toBe(0);
+    expect(transport.acknowledgements).toEqual(["nack"]);
+    expect(transport.published.map(({ message }) => message.messageType)).toEqual(["worker.registered"]);
+  });
+
+  it("reports an unsupported job type without invoking a handler", async () => {
+    const transport = new InMemoryWorkerTransport();
+    const worker = createWorker({
+      projectId: "prj_example",
+      name: "email-worker",
+      queues: ["emails"],
+      transport,
+    });
+
+    await worker.start();
+    await transport.deliver(requestedExecution);
+    await worker.shutdown();
+
+    expect(transport.published.map(({ message }) => message.messageType)).toEqual([
+      "worker.registered",
+      "execution.started",
+      "execution.failed",
+    ]);
+    expect(transport.published.at(-1)?.message).toMatchObject({
+      payload: {
+        executionId: "exe_001",
+        error: {
+          type: "UnsupportedJobTypeError",
+          message: `${UNSUPPORTED_JOB_TYPE}: email.send`,
+          retryable: true,
+        },
+      },
+    });
+    expect(transport.acknowledgements).toEqual(["ack"]);
+  });
+
+  it("acks after execution.started is published and before the handler runs", async () => {
+    const transport = new InMemoryWorkerTransport();
+    const acknowledgementsSeenByHandler: string[][] = [];
+    const publishedBeforeHandler: string[][] = [];
+    const worker = createWorker({
+      projectId: "prj_example",
+      name: "email-worker",
+      queues: ["emails"],
+      transport,
+    });
+
+    worker.handle("email.send", async () => {
+      acknowledgementsSeenByHandler.push([...transport.acknowledgements]);
+      publishedBeforeHandler.push(transport.published.map(({ message }) => message.messageType));
+      return null;
+    });
+    await worker.start();
+    await transport.deliver(requestedExecution);
+    await worker.shutdown();
+
+    expect(acknowledgementsSeenByHandler).toEqual([["ack"]]);
+    expect(publishedBeforeHandler).toEqual([["worker.registered", "execution.started"]]);
+  });
+
+  it("reports only safe fields and marks common errors as retryable", async () => {
+    const transport = new InMemoryWorkerTransport();
+    const worker = createWorker({
+      projectId: "prj_example",
+      name: "email-worker",
+      queues: ["emails"],
+      transport,
+    });
+    const error = Object.assign(new Error("Delivery failed"), {
+      environment: { DATABASE_URL: "postgres://secret" },
+      process: { pid: 123 },
+    });
+
+    worker.handle("email.send", async () => {
+      throw error;
+    });
+    await worker.start();
+    await transport.deliver(requestedExecution);
+    await worker.shutdown();
+
+    expect(transport.published.at(-1)?.message).toMatchObject({
+      messageType: "execution.failed",
+      payload: {
+        executionId: "exe_001",
+        error: {
+          type: "Error",
+          message: "Delivery failed",
+          retryable: true,
+        },
+      },
+    });
+    expect(transport.published.at(-1)?.message.payload).toEqual({
+      executionId: "exe_001",
+      completedAt: expect.any(String),
+      error: {
+        type: "Error",
+        message: "Delivery failed",
+        retryable: true,
+      },
+    });
+  });
+
+  it("marks NonRetryableError as non-retryable", async () => {
+    const transport = new InMemoryWorkerTransport();
+    const worker = createWorker({
+      projectId: "prj_example",
+      name: "email-worker",
+      queues: ["emails"],
+      transport,
+    });
+
+    worker.handle("email.send", async () => {
+      throw new NonRetryableError("Invalid recipient");
+    });
+    await worker.start();
+    await transport.deliver(requestedExecution);
+    await worker.shutdown();
+
+    expect(transport.published.at(-1)?.message.payload).toEqual({
+      executionId: "exe_001",
+      completedAt: expect.any(String),
+      error: {
+        type: "NonRetryableError",
+        message: "Invalid recipient",
+        retryable: false,
+      },
+    });
+  });
+
+  it("heartbeats active leases while ready and stops heartbeats after shutdown", async () => {
+    vi.useFakeTimers();
+    const transport = new InMemoryWorkerTransport();
+    let releaseHandler: (() => void) | undefined;
+    let resolveStarted: (() => void) | undefined;
+    const handlerStarted = new Promise<void>((resolve) => {
+      resolveStarted = resolve;
+    });
+    const handlerReleased = new Promise<void>((resolve) => {
+      releaseHandler = resolve;
+    });
+    const worker = createWorker({
+      projectId: "prj_example",
+      name: "email-worker",
+      queues: ["emails"],
+      transport,
+      heartbeatIntervalMs: 10,
+    });
+
+    try {
+      worker.handle("email.send", async () => {
+        resolveStarted?.();
+        await handlerReleased;
+        return null;
+      });
+      await worker.start();
+      const delivery = transport.deliver(requestedExecution);
+      await handlerStarted;
+      await vi.advanceTimersByTimeAsync(10);
+
+      expect(transport.published.find(({ message }) => message.messageType === "worker.heartbeat")?.message.payload).toEqual({
+        workerId: expect.stringMatching(/^wrk_/),
+        timestamp: expect.any(String),
+        activeExecutions: [{
+          executionId: "exe_001",
+          leaseId: "lease_002",
+          fencingToken: 2,
+        }],
+      });
+
+      releaseHandler?.();
+      await delivery;
+      await vi.advanceTimersByTimeAsync(10);
+      const heartbeats = transport.published.filter(({ message }) => message.messageType === "worker.heartbeat");
+      expect(heartbeats.at(-1)?.message.payload).toMatchObject({ activeExecutions: [] });
+
+      await worker.shutdown();
+      const publishedCount = transport.published.length;
+      await vi.advanceTimersByTimeAsync(20);
+      expect(transport.published).toHaveLength(publishedCount);
+    } finally {
+      await worker.shutdown();
+      vi.useRealTimers();
+    }
+  });
+
+  it("retries the same success report without executing the handler again", async () => {
+    const transport = new InMemoryWorkerTransport(2);
+    const delays: number[] = [];
+    let handlerCalls = 0;
+    const worker = createWorker({
+      projectId: "prj_example",
+      name: "email-worker",
+      queues: ["emails"],
+      transport,
+      reportRetryDelaysMs: [1, 2],
+      sleep: async (delayMs) => {
+        delays.push(delayMs);
+      },
+    });
+
+    worker.handle("email.send", async () => {
+      handlerCalls += 1;
+      return { delivered: true };
+    });
+    await worker.start();
+    await transport.deliver(requestedExecution);
+    await worker.shutdown();
+
+    const reports = transport.publishAttempts.filter(({ message }) => message.messageType === "execution.succeeded");
+    expect(handlerCalls).toBe(1);
+    expect(reports).toHaveLength(3);
+    expect(new Set(reports.map(({ message }) => message.messageId))).toHaveLength(1);
+    expect(reports.map(({ message }) => message.payload)).toEqual([
+      reports[0]?.message.payload,
+      reports[0]?.message.payload,
+      reports[0]?.message.payload,
+    ]);
+    expect(delays).toEqual([1, 2]);
+  });
+
+  it("retries the same failure report without executing the handler again", async () => {
+    const transport = new InMemoryWorkerTransport(1);
+    let handlerCalls = 0;
+    const worker = createWorker({
+      projectId: "prj_example",
+      name: "email-worker",
+      queues: ["emails"],
+      transport,
+      reportRetryDelaysMs: [1],
+      sleep: async () => undefined,
+    });
+
+    worker.handle("email.send", async () => {
+      handlerCalls += 1;
+      throw new Error("SMTP unavailable");
+    });
+    await worker.start();
+    await transport.deliver(requestedExecution);
+    await worker.shutdown();
+
+    const reports = transport.publishAttempts.filter(({ message }) => message.messageType === "execution.failed");
+    expect(handlerCalls).toBe(1);
+    expect(reports).toHaveLength(2);
+    expect(reports[0]?.message).toEqual(reports[1]?.message);
+  });
+
+  it("drains active work, keeps heartbeats running, and refuses new executions", async () => {
+    vi.useFakeTimers();
+    const transport = new InMemoryWorkerTransport();
+    let releaseHandler: (() => void) | undefined;
+    let resolveStarted: (() => void) | undefined;
+    let handlerCalls = 0;
+    const handlerStarted = new Promise<void>((resolve) => {
+      resolveStarted = resolve;
+    });
+    const handlerReleased = new Promise<void>((resolve) => {
+      releaseHandler = resolve;
+    });
+    const listenerCount = process.listenerCount("SIGTERM");
+    const worker = createWorker({
+      projectId: "prj_example",
+      name: "email-worker",
+      queues: ["emails"],
+      transport,
+      heartbeatIntervalMs: 10,
+      gracePeriodMs: 100,
+    });
+
+    try {
+      worker.handle("email.send", async () => {
+        handlerCalls += 1;
+        resolveStarted?.();
+        await handlerReleased;
+        return { delivered: true };
+      });
+      await worker.start();
+      expect(worker.state()).toBe("READY");
+      expect(process.listenerCount("SIGTERM")).toBe(listenerCount + 1);
+
+      const activeDelivery = transport.deliver(requestedExecution);
+      await handlerStarted;
+      const shutdown = worker.shutdown();
+      expect(worker.state()).toBe("DRAINING");
+      await transport.deliver({ ...requestedExecution, executionId: "exe_002", jobId: "job_002" });
+      await vi.advanceTimersByTimeAsync(10);
+
+      expect(handlerCalls).toBe(1);
+      expect(transport.unsubscribed).toBe(true);
+      expect(transport.published.some(({ message }) => message.messageType === "worker.heartbeat")).toBe(true);
+      expect(transport.closed).toBe(false);
+
+      releaseHandler?.();
+      await activeDelivery;
+      await shutdown;
+
+      expect(worker.state()).toBe("STOPPED");
+      expect(transport.closed).toBe(true);
+      expect(process.listenerCount("SIGTERM")).toBe(listenerCount);
+      expect(transport.published.at(-1)?.message.messageType).toBe("execution.succeeded");
+    } finally {
+      releaseHandler?.();
+      await worker.shutdown();
+      vi.useRealTimers();
+    }
+  });
+
+  it("forces shutdown after the grace period without terminating the host process", async () => {
+    const transport = new InMemoryWorkerTransport();
+    let releaseHandler: (() => void) | undefined;
+    let resolveStarted: (() => void) | undefined;
+    const handlerStarted = new Promise<void>((resolve) => {
+      resolveStarted = resolve;
+    });
+    const handlerReleased = new Promise<void>((resolve) => {
+      releaseHandler = resolve;
+    });
+    const worker = createWorker({
+      projectId: "prj_example",
+      name: "email-worker",
+      queues: ["emails"],
+      transport,
+      gracePeriodMs: 5,
+    });
+
+    worker.handle("email.send", async () => {
+      resolveStarted?.();
+      await handlerReleased;
+      return null;
+    });
+    await worker.start();
+    const delivery = transport.deliver(requestedExecution);
+    await handlerStarted;
+    await worker.shutdown();
+
+    expect(worker.state()).toBe("STOPPED");
+    expect(transport.closed).toBe(true);
+    expect(transport.published.some(({ message }) => message.messageType === "execution.succeeded")).toBe(false);
+
+    releaseHandler?.();
+    await delivery;
+  });
+});

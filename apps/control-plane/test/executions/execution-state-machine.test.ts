@@ -1,0 +1,44 @@
+import { describe, expect, it } from "vitest";
+import {
+  INVALID_EXECUTION_STATE_TRANSITION,
+  InvalidExecutionStateTransitionError,
+} from "../../src/executions/domain/errors.js";
+import {
+  EXECUTION_STATE_TRANSITIONS,
+  canTransitionExecution,
+  transitionExecution,
+} from "../../src/executions/domain/execution-state-machine.js";
+import { ExecutionStatus, type ExecutionStatus as ExecutionStatusValue } from "../../src/executions/domain/execution-status.js";
+
+describe("execution state machine", () => {
+  it("allows every transition in the explicit table", () => {
+    for (const [from, destinations] of Object.entries(EXECUTION_STATE_TRANSITIONS) as Array<[
+      ExecutionStatusValue,
+      readonly ExecutionStatusValue[],
+    ]>) {
+      for (const to of destinations) {
+        expect(canTransitionExecution(from, to)).toBe(true);
+        expect(transitionExecution(from, to)).toBe(to);
+      }
+    }
+  });
+
+  it("rejects skipping, reversing, and leaving terminal states", () => {
+    const invalidTransitions: Array<[ExecutionStatusValue, ExecutionStatusValue]> = [
+      [ExecutionStatus.CREATED, ExecutionStatus.RUNNING],
+      [ExecutionStatus.DISPATCHED, ExecutionStatus.SUCCEEDED],
+      [ExecutionStatus.RUNNING, ExecutionStatus.DISPATCHED],
+      [ExecutionStatus.SUCCEEDED, ExecutionStatus.RUNNING],
+      [ExecutionStatus.SUCCEEDED, ExecutionStatus.ABANDONED],
+      [ExecutionStatus.FAILED, ExecutionStatus.DISPATCHED],
+      [ExecutionStatus.FAILED, ExecutionStatus.RUNNING],
+      [ExecutionStatus.ABANDONED, ExecutionStatus.RUNNING],
+    ];
+
+    for (const [from, to] of invalidTransitions) {
+      expect(canTransitionExecution(from, to)).toBe(false);
+      expect(() => transitionExecution(from, to)).toThrow(InvalidExecutionStateTransitionError);
+      expect(() => transitionExecution(from, to)).toThrow(INVALID_EXECUTION_STATE_TRANSITION);
+    }
+  });
+});

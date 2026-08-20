@@ -1,0 +1,83 @@
+import type { ExecutionFailed } from "@jobs-architecture/protocol";
+import type { JobRepository } from "../../jobs/application/job-repository.js";
+import type { JobEventRepository } from "../../jobs/application/job-event-repository.js";
+import { createJobEvent, JobEventType } from "../../jobs/domain/job-event.js";
+import type { QueueLookup } from "../../queues/application/queue-lookup.js";
+import { transitionExecution } from "../domain/execution-state-machine.js";
+import { ExecutionStatus } from "../domain/execution-status.js";
+import type { ExecutionRepository } from "./execution-repository.js";
+import type { DatabaseSession } from "../../shared/database/types.js";
+import { isDuplicateTerminalExecutionEvent } from "../domain/terminal-execution-event.js";
+import { applyJobRetryDecision } from "./apply-job-retry-decision.js";
+
+export type HandleExecutionFailedInput = Readonly<{
+  executionRepository: ExecutionRepository;
+  jobRepository: JobRepository;
+  jobEventRepository: JobEventRepository;
+  queueLookup: QueueLookup;
+  message: ExecutionFailed;
+  database?: DatabaseSession;
+  now?: () => Date;
+}>;
+
+export const handleExecutionFailed = async ({
+  executionRepository,
+  jobRepository,
+  jobEventRepository,
+  queueLookup,
+  message,
+  database,
+  now = () => new Date(),
+}: HandleExecutionFailedInput): Promise<void> => {
+  const execution = await executionRepository.findById(
+    message.payload.executionId,
+    database,
+    { forUpdate: true },
+  );
+
+  if (!execution) {
+    throw new Error(`Execution not found: ${message.payload.executionId}`);
+  }
+
+  if (isDuplicateTerminalExecutionEvent({
+    execution,
+    requestedStatus: ExecutionStatus.FAILED,
+    currentPayload: execution.error,
+    incomingPayload: message.payload.error,
+  })) {
+    return;
+  }
+
+  const job = await jobRepository.findByJobId(execution.jobId, database);
+
+  if (!job) {
+    throw new Error(`Job not found: ${execution.jobId}`);
+  }
+
+  await executionRepository.save({
+    ...execution,
+    status: transitionExecution(execution.status, ExecutionStatus.FAILED),
+    finishedAt: message.payload.completedAt,
+    error: message.payload.error,
+  }, database);
+  await jobEventRepository.create(createJobEvent({
+    projectId: job.projectId,
+    jobId: job.id,
+    executionId: execution.id,
+    type: JobEventType.EXECUTION_FAILED,
+    metadata: { attempt: execution.attempt, error: message.payload.error },
+    occurredAt: message.payload.completedAt,
+  }), database);
+
+  const retryEvent = await applyJobRetryDecision({
+    job,
+    attempt: execution.attempt,
+    executionId: execution.id,
+    retryable: message.payload.error.retryable,
+    jobRepository,
+    queueLookup,
+    database,
+    now: now(),
+  });
+  await jobEventRepository.create(retryEvent, database);
+};

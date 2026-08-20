@@ -1,0 +1,153 @@
+import { describe, expect, it } from "vitest";
+import { dispatchJob } from "../../src/executions/application/dispatch-job.js";
+import type { ExecutionRepository } from "../../src/executions/application/execution-repository.js";
+import type { Execution } from "../../src/executions/domain/execution.js";
+import type { JobRepository } from "../../src/jobs/application/job-repository.js";
+import type { Job } from "../../src/jobs/domain/job.js";
+import type { DatabaseSession } from "../../src/shared/database/types.js";
+import type { OutboxRepository } from "../../src/shared/outbox/application/outbox-repository.js";
+import type { OutboxService } from "../../src/shared/outbox/application/outbox-service.js";
+import type { OutboxEvent } from "../../src/shared/outbox/domain/outbox-event.js";
+import { InMemoryJobEventRepository } from "../support/in-memory-job-event-repository.js";
+
+class InMemoryJobRepository implements JobRepository {
+  readonly jobs = new Map<string, Job>();
+
+  async create(job: Job): Promise<void> {
+    this.jobs.set(job.id, job);
+  }
+
+  async save(job: Job): Promise<void> {
+    this.jobs.set(job.id, job);
+  }
+
+  async createIdempotently(job: Job): Promise<Readonly<{ ok: true; job: Job; created: boolean }>> {
+    this.jobs.set(job.id, job);
+
+    return { ok: true, job, created: true };
+  }
+
+  async findById(projectId: string, jobId: string): Promise<Job | undefined> {
+    const storedJob = this.jobs.get(jobId);
+
+    return storedJob?.projectId === projectId ? storedJob : undefined;
+  }
+
+  async findByJobId(jobId: string): Promise<Job | undefined> {
+    return this.jobs.get(jobId);
+  }
+}
+
+class InMemoryExecutionRepository implements ExecutionRepository {
+  readonly executions = new Map<string, Execution>();
+
+  async create(execution: Execution): Promise<void> {
+    this.executions.set(execution.id, execution);
+  }
+
+  async save(execution: Execution): Promise<void> {
+    this.executions.set(execution.id, execution);
+  }
+
+  async findById(executionId: string): Promise<Execution | undefined> {
+    return this.executions.get(executionId);
+  }
+
+  async listByJob(jobId: string): Promise<readonly Execution[]> {
+    return [...this.executions.values()].filter((execution) => execution.jobId === jobId);
+  }
+}
+
+class InMemoryOutboxRepository implements OutboxRepository {
+  readonly events: OutboxEvent[] = [];
+
+  async create(event: OutboxEvent): Promise<void> {
+    this.events.push(event);
+  }
+}
+
+class InMemoryOutboxService implements OutboxService {
+  async transaction<T>(operation: (database: DatabaseSession) => Promise<T>): Promise<T> {
+    return operation({} as DatabaseSession);
+  }
+}
+
+const job: Job = {
+  id: "job_550e8400-e29b-41d4-a716-446655440000",
+  projectId: "prj_550e8400-e29b-41d4-a716-446655440000",
+  queueId: "que_550e8400-e29b-41d4-a716-446655440000",
+  type: "email.send",
+  payload: { recipient: "ada@example.com" },
+  options: {},
+  status: "pending",
+  scheduledAt: null,
+  createdAt: "2026-08-15T12:00:00.000Z",
+};
+
+describe("dispatchJob", () => {
+  it("creates and dispatches one execution for a pending job", async () => {
+    const jobRepository = new InMemoryJobRepository();
+    const executionRepository = new InMemoryExecutionRepository();
+    const jobEventRepository = new InMemoryJobEventRepository();
+    const outboxRepository = new InMemoryOutboxRepository();
+    const outboxService = new InMemoryOutboxService();
+
+    const executionId = await dispatchJob({
+      job,
+      queueName: "emails",
+      jobRepository,
+      executionRepository,
+      jobEventRepository,
+      outboxRepository,
+      outboxService,
+    });
+
+    expect(executionId).toMatch(/^exe_/);
+    expect(jobRepository.jobs.get(job.id)).toMatchObject({ status: "queued" });
+    expect(executionRepository.executions.get(executionId)).toMatchObject({
+      id: executionId,
+      jobId: job.id,
+      attempt: 1,
+      status: "dispatched",
+    });
+    expect(jobEventRepository.events).toEqual([
+      expect.objectContaining({
+        projectId: job.projectId,
+        jobId: job.id,
+        executionId,
+        type: "JOB_QUEUED",
+        metadata: { attempt: 1 },
+      }),
+    ]);
+    expect(outboxRepository.events).toEqual([
+      {
+        id: expect.stringMatching(/^out_/),
+        eventType: "execution.requested",
+        aggregateType: "execution",
+        aggregateId: executionId,
+        projectId: job.projectId,
+        payload: {
+          messageId: executionId,
+          messageType: "execution.requested",
+          version: 1,
+          occurredAt: expect.any(String),
+          correlationId: job.id,
+          payload: {
+            executionId,
+            jobId: job.id,
+            jobType: "email.send",
+            queue: "emails",
+            attempt: 1,
+            leaseId: expect.stringMatching(/^lease_/),
+            fencingToken: 1,
+            payload: { recipient: "ada@example.com" },
+          },
+        },
+        createdAt: expect.any(String),
+        publishedAt: null,
+        publishAttempts: 0,
+        lastError: null,
+      },
+    ]);
+  });
+});

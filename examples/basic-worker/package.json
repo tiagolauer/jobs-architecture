@@ -1,0 +1,19 @@
+{
+  "name": "@jobs-architecture/basic-worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc --allowJs --target ES2022 --module NodeNext --moduleResolution NodeNext --strict --skipLibCheck --outDir dist src/index.ts",
+    "start": "node dist/index.js",
+    "typecheck": "tsc --noEmit --allowJs --target ES2022 --module NodeNext --moduleResolution NodeNext --strict --skipLibCheck src/index.ts",
+    "smoke": "pnpm build && node --input-type=module -e \"import { handlers } from './dist/index.js'; const payload = { ok: true }; if (handlers.echo(payload) !== payload || await handlers.wait(payload) !== payload) throw new Error('Echo or wait handler failed'); await handlers.fail(payload).then(() => { throw new Error('Failure handler did not fail'); }, () => {});\""
+  },
+  "dependencies": {
+    "@jobs-architecture/protocol": "workspace:*",
+    "@jobs-architecture/worker": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^24.3.0",
+    "typescript": "^5.9.2"
+  }
+}

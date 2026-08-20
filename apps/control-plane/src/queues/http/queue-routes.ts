@@ -1,0 +1,102 @@
+import type { FastifyInstance } from "fastify";
+import type { ProjectLookup } from "../../projects/application/project-lookup.js";
+import { isResourceId } from "../../shared/ids/id.js";
+import { sendError } from "../../shared/http/error-handler.js";
+import { createQueue } from "../application/create-queue.js";
+import { getQueue } from "../application/get-queue.js";
+import type { QueueRepository } from "../application/queue-repository.js";
+import type { RetryStrategy } from "../domain/retry-policy.js";
+
+type QueueParams = Readonly<{
+  projectId: string;
+  queueId?: string;
+}>;
+
+type CreateQueueBody = Readonly<{
+  name: string;
+  concurrency: number;
+  maxAttempts: number;
+  timeoutMs: number;
+  retryPolicy: Readonly<{
+    strategy: RetryStrategy;
+    baseDelayMs: number;
+  }>;
+  enabled: boolean;
+}>;
+
+type RegisterQueueRoutesDependencies = Readonly<{
+  projectLookup: ProjectLookup;
+  queueRepository: QueueRepository;
+}>;
+
+const queueBodySchema = {
+  type: "object",
+  required: ["name", "concurrency", "maxAttempts", "timeoutMs", "retryPolicy", "enabled"],
+  additionalProperties: false,
+  properties: {
+    name: { type: "string", minLength: 1 },
+    concurrency: { type: "integer", minimum: 1 },
+    maxAttempts: { type: "integer", minimum: 1 },
+    timeoutMs: { type: "integer", minimum: 1 },
+    retryPolicy: {
+      type: "object",
+      required: ["strategy", "baseDelayMs"],
+      additionalProperties: false,
+      properties: {
+        strategy: { type: "string", enum: ["fixed", "exponential"] },
+        baseDelayMs: { type: "integer", minimum: 0 },
+      },
+    },
+    enabled: { type: "boolean" },
+  },
+};
+
+export const registerQueueRoutes = (
+  app: FastifyInstance,
+  { projectLookup, queueRepository }: RegisterQueueRoutesDependencies,
+): void => {
+  app.post<{ Params: QueueParams; Body: CreateQueueBody }>(
+    "/api/v1/projects/:projectId/queues",
+    { schema: { body: queueBodySchema } },
+    async (request, reply) => {
+      if (!isResourceId(request.params.projectId, "prj")) {
+        return sendError(request, reply, 404, "PROJECT_NOT_FOUND");
+      }
+
+      const result = await createQueue({
+        projectLookup,
+        queueRepository,
+        queue: { projectId: request.params.projectId, ...request.body },
+      });
+
+      if (!result.ok) {
+        return sendError(request, reply, result.error === "PROJECT_NOT_FOUND" ? 404 : 409, result.error);
+      }
+
+      return reply.code(201).send(result.queue);
+    },
+  );
+
+  app.get<{ Params: QueueParams }>("/api/v1/projects/:projectId/queues/:queueId", async (request, reply) => {
+    if (!isResourceId(request.params.projectId, "prj")) {
+      return sendError(request, reply, 404, "PROJECT_NOT_FOUND");
+    }
+
+    if (!request.params.queueId || !isResourceId(request.params.queueId, "que")) {
+      return sendError(request, reply, 404, "QUEUE_NOT_FOUND");
+    }
+
+    const result = await getQueue({
+      projectLookup,
+      queueRepository,
+      projectId: request.params.projectId,
+      queueId: request.params.queueId,
+    });
+
+    if (!result.ok) {
+      return sendError(request, reply, 404, result.error);
+    }
+
+    return result.queue;
+  });
+};

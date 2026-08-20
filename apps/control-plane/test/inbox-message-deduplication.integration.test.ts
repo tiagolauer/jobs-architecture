@@ -1,0 +1,436 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { ExecutionFailed, ExecutionSucceeded, WorkerRegistered } from "@jobs-architecture/protocol";
+import { createTestPostgres, isDockerAvailable } from "@jobs-architecture/testing";
+import { handleExecutionFailed } from "../src/executions/application/handle-execution-failed.js";
+import { handleExecutionSucceeded } from "../src/executions/application/handle-execution-succeeded.js";
+import { createExecution } from "../src/executions/domain/execution.js";
+import { EXECUTION_ALREADY_TERMINAL } from "../src/executions/domain/errors.js";
+import { ExecutionStatus } from "../src/executions/domain/execution-status.js";
+import { executionCompletionMigration } from "../src/executions/infrastructure/execution-completion-migration.js";
+import { executionFailureMigration } from "../src/executions/infrastructure/execution-failure-migration.js";
+import { executionReliabilityMigration } from "../src/executions/infrastructure/execution-reliability-migration.js";
+import { executionStartedAtMigration } from "../src/executions/infrastructure/execution-started-at-migration.js";
+import { executionsMigration } from "../src/executions/infrastructure/executions-migration.js";
+import { PostgresExecutionRepository } from "../src/executions/infrastructure/postgres-execution-repository.js";
+import { createJob } from "../src/jobs/domain/job.js";
+import { JobStatus } from "../src/jobs/domain/job-status.js";
+import { jobRetryLifecycleMigration } from "../src/jobs/infrastructure/job-retry-lifecycle-migration.js";
+import { jobsMigration } from "../src/jobs/infrastructure/jobs-migration.js";
+import { PostgresJobRepository } from "../src/jobs/infrastructure/postgres-job-repository.js";
+import { jobEventsMigration } from "../src/jobs/infrastructure/job-events-migration.js";
+import { PostgresJobEventRepository } from "../src/jobs/infrastructure/postgres-job-event-repository.js";
+import { createProjectLookup } from "../src/projects/application/project-lookup.js";
+import { createProject } from "../src/projects/domain/project.js";
+import { PostgresProjectRepository } from "../src/projects/infrastructure/postgres-project-repository.js";
+import { projectsMigration } from "../src/projects/infrastructure/projects-migration.js";
+import { createQueue } from "../src/queues/domain/queue.js";
+import { queuesMigration } from "../src/queues/infrastructure/queues-migration.js";
+import { PostgresQueueRepository } from "../src/queues/infrastructure/postgres-queue-repository.js";
+import { createQueueLookup } from "../src/queues/application/queue-lookup.js";
+import { createDatabase } from "../src/shared/database/factory.js";
+import { migrate } from "../src/shared/database/migrate.js";
+import type { Database } from "../src/shared/database/types.js";
+import { messagingInboxMigration } from "../src/shared/inbox/messaging-inbox-migration.js";
+import { processInboxMessage } from "../src/shared/inbox/process-inbox-message.js";
+import { handleWorkerRegistered } from "../src/workers/application/handle-worker-registered.js";
+import { PostgresWorkerRepository } from "../src/workers/infrastructure/postgres-worker-repository.js";
+import { workersMigration } from "../src/workers/infrastructure/workers-migration.js";
+import { workerHeartbeatMigration } from "../src/workers/infrastructure/worker-heartbeat-migration.js";
+
+const TEST_TIMEOUT = 120_000;
+const describeDocker = isDockerAvailable() ? describe : describe.skip;
+
+type InboxRow = Readonly<{
+  message_id: string;
+  message_type: string;
+  received_at: Date;
+  processed_at: Date | null;
+}>;
+
+describeDocker("inbox message deduplication", () => {
+  let database: Database | undefined;
+  let postgres: Awaited<ReturnType<typeof createTestPostgres>> | undefined;
+  let projectRepository: PostgresProjectRepository | undefined;
+  let queueRepository: PostgresQueueRepository | undefined;
+  let jobRepository: PostgresJobRepository | undefined;
+  let executionRepository: PostgresExecutionRepository | undefined;
+  let jobEventRepository: PostgresJobEventRepository | undefined;
+  let workerRepository: PostgresWorkerRepository | undefined;
+
+  beforeAll(async () => {
+    postgres = await createTestPostgres();
+    database = createDatabase({ connectionString: postgres.connectionString });
+    await migrate(database, [
+      projectsMigration,
+      queuesMigration,
+      jobsMigration,
+      jobRetryLifecycleMigration,
+      executionsMigration,
+      executionStartedAtMigration,
+      executionCompletionMigration,
+      executionFailureMigration,
+      executionReliabilityMigration,
+      workersMigration,
+      workerHeartbeatMigration,
+      messagingInboxMigration,
+      jobEventsMigration,
+    ]);
+    projectRepository = new PostgresProjectRepository(database);
+    queueRepository = new PostgresQueueRepository(database);
+    jobRepository = new PostgresJobRepository(database);
+    executionRepository = new PostgresExecutionRepository(database);
+    jobEventRepository = new PostgresJobEventRepository(database);
+    workerRepository = new PostgresWorkerRepository(database);
+  }, TEST_TIMEOUT);
+
+  afterAll(async () => {
+    await database?.end();
+    await postgres?.stop();
+  }, TEST_TIMEOUT);
+
+  it("applies two deliveries with the same messageId once", async () => {
+    if (!database || !projectRepository || !workerRepository) {
+      throw new Error("Inbox test dependencies were not initialized");
+    }
+
+    const project = createProject({ slug: "inbox-deduplication" });
+    const message: WorkerRegistered = {
+      messageId: "msg_inbox_duplicate",
+      messageType: "worker.registered",
+      version: 1,
+      occurredAt: "2026-08-20T12:00:00.000Z",
+      correlationId: project.id,
+      payload: {
+        workerId: "wrk_550e8400-e29b-41d4-a716-446655440001",
+        name: "email-worker",
+        queues: ["emails"],
+        capabilities: ["email.send"],
+        runtimeVersion: "0.1.0",
+      },
+    };
+    const projectLookup = createProjectLookup(projectRepository);
+    let handled = 0;
+
+    await projectRepository.create(project);
+    const deliver = () => processInboxMessage({
+      database,
+      messageId: message.messageId,
+      messageType: message.messageType,
+      handler: async (transaction) => {
+        handled += 1;
+        await handleWorkerRegistered({
+          projectLookup,
+          workerRepository,
+          message,
+          database: transaction,
+        });
+      },
+    });
+
+    await expect(deliver()).resolves.toBe(true);
+    await expect(deliver()).resolves.toBe(false);
+
+    const inbox = await database.query<InboxRow>(
+      "SELECT message_id, message_type, received_at, processed_at FROM messaging_inbox WHERE message_id = $1",
+      [message.messageId],
+    );
+    const workers = await database.query<{ count: string }>(
+      "SELECT count(*) FROM workers_workers WHERE id = $1",
+      [message.payload.workerId],
+    );
+
+    expect(handled).toBe(1);
+    expect(workers.rows).toEqual([{ count: "1" }]);
+    expect(inbox.rows).toHaveLength(1);
+    expect(inbox.rows[0]).toMatchObject({
+      message_id: message.messageId,
+      message_type: message.messageType,
+    });
+    expect(inbox.rows[0]?.received_at).toBeInstanceOf(Date);
+    expect(inbox.rows[0]?.processed_at).toBeInstanceOf(Date);
+  }, TEST_TIMEOUT);
+
+  it("rolls back the inbox and domain writes when the handler fails", async () => {
+    if (!database || !projectRepository || !workerRepository) {
+      throw new Error("Inbox test dependencies were not initialized");
+    }
+
+    const project = createProject({ slug: "inbox-rollback" });
+    const message: WorkerRegistered = {
+      messageId: "msg_inbox_rollback",
+      messageType: "worker.registered",
+      version: 1,
+      occurredAt: "2026-08-20T12:00:00.000Z",
+      correlationId: project.id,
+      payload: {
+        workerId: "wrk_550e8400-e29b-41d4-a716-446655440002",
+        name: "rollback-worker",
+        queues: ["default"],
+        capabilities: [],
+        runtimeVersion: "0.1.0",
+      },
+    };
+    const projectLookup = createProjectLookup(projectRepository);
+
+    await projectRepository.create(project);
+    await expect(processInboxMessage({
+      database,
+      messageId: message.messageId,
+      messageType: message.messageType,
+      handler: async (transaction) => {
+        await handleWorkerRegistered({
+          projectLookup,
+          workerRepository,
+          message,
+          database: transaction,
+        });
+        throw new Error("Handler failed");
+      },
+    })).rejects.toThrow("Handler failed");
+
+    const inbox = await database.query(
+      "SELECT message_id FROM messaging_inbox WHERE message_id = $1",
+      [message.messageId],
+    );
+    const workers = await database.query(
+      "SELECT id FROM workers_workers WHERE id = $1",
+      [message.payload.workerId],
+    );
+
+    expect(inbox.rows).toEqual([]);
+    expect(workers.rows).toEqual([]);
+  }, TEST_TIMEOUT);
+
+  it("persists a retryable failure and its next attempt atomically", async () => {
+    if (!database || !projectRepository || !queueRepository || !jobRepository || !executionRepository || !jobEventRepository) {
+      throw new Error("Retry lifecycle dependencies were not initialized");
+    }
+
+    const project = createProject({ slug: "retry-lifecycle-inbox" });
+    const queue = createQueue({
+      projectId: project.id,
+      name: "retry-lifecycle-inbox",
+      concurrency: 1,
+      maxAttempts: 3,
+      timeoutMs: 1_000,
+      retryPolicy: { strategy: "fixed", baseDelayMs: 5_000 },
+      enabled: true,
+    });
+    const job = {
+      ...createJob({ projectId: project.id, queueId: queue.id, payload: {} }),
+      status: JobStatus.RUNNING,
+    } as const;
+    const execution = {
+      ...createExecution({ jobId: job.id }),
+      status: ExecutionStatus.RUNNING,
+    } as const;
+    const message: ExecutionFailed = {
+      messageId: "msg_retry_lifecycle",
+      messageType: "execution.failed",
+      version: 1,
+      occurredAt: "2026-08-20T12:00:00.000Z",
+      correlationId: job.id,
+      payload: {
+        executionId: execution.id,
+        completedAt: "2026-08-20T12:00:00.000Z",
+        error: { type: "Error", message: "Temporary failure", retryable: true },
+      },
+    };
+
+    await projectRepository.create(project);
+    await queueRepository.create(queue);
+    await jobRepository.create(job);
+    await executionRepository.create(execution);
+    const queueLookup = createQueueLookup(queueRepository);
+
+    await processInboxMessage({
+      database,
+      messageId: message.messageId,
+      messageType: message.messageType,
+      handler: (transaction) => handleExecutionFailed({
+        executionRepository,
+        jobRepository,
+        jobEventRepository,
+        queueLookup,
+        message,
+        database: transaction,
+        now: () => new Date("2026-08-20T12:00:00.000Z"),
+      }),
+    });
+
+    await expect(executionRepository.findById(execution.id)).resolves.toMatchObject({
+      status: ExecutionStatus.FAILED,
+    });
+    await expect(jobRepository.findByJobId(job.id)).resolves.toMatchObject({
+      status: JobStatus.RETRYING,
+      nextAttemptAt: "2026-08-20T12:00:05.000Z",
+    });
+  }, TEST_TIMEOUT);
+
+  it("rolls back the failed execution when retry policy lookup fails", async () => {
+    if (!database || !projectRepository || !queueRepository || !jobRepository || !executionRepository || !jobEventRepository) {
+      throw new Error("Retry rollback dependencies were not initialized");
+    }
+
+    const project = createProject({ slug: "retry-lifecycle-rollback" });
+    const queue = createQueue({
+      projectId: project.id,
+      name: "retry-lifecycle-rollback",
+      concurrency: 1,
+      maxAttempts: 3,
+      timeoutMs: 1_000,
+      retryPolicy: { strategy: "fixed", baseDelayMs: 5_000 },
+      enabled: true,
+    });
+    const job = {
+      ...createJob({ projectId: project.id, queueId: queue.id, payload: {} }),
+      status: JobStatus.RUNNING,
+    } as const;
+    const execution = {
+      ...createExecution({ jobId: job.id }),
+      status: ExecutionStatus.RUNNING,
+    } as const;
+    const message: ExecutionFailed = {
+      messageId: "msg_retry_lifecycle_rollback",
+      messageType: "execution.failed",
+      version: 1,
+      occurredAt: "2026-08-20T12:00:00.000Z",
+      correlationId: job.id,
+      payload: {
+        executionId: execution.id,
+        completedAt: "2026-08-20T12:00:00.000Z",
+        error: { type: "Error", message: "Temporary failure", retryable: true },
+      },
+    };
+
+    await projectRepository.create(project);
+    await queueRepository.create(queue);
+    await jobRepository.create(job);
+    await executionRepository.create(execution);
+
+    await expect(processInboxMessage({
+      database,
+      messageId: message.messageId,
+      messageType: message.messageType,
+      handler: (transaction) => handleExecutionFailed({
+        executionRepository,
+        jobRepository,
+        jobEventRepository,
+        queueLookup: {
+          getById: async () => undefined,
+          getByName: async () => undefined,
+        },
+        message,
+        database: transaction,
+      }),
+    })).rejects.toThrow(`Queue not found: ${queue.id}`);
+
+    await expect(executionRepository.findById(execution.id)).resolves.toMatchObject({
+      status: ExecutionStatus.RUNNING,
+    });
+    await expect(jobRepository.findByJobId(job.id)).resolves.toMatchObject({
+      status: JobStatus.RUNNING,
+      nextAttemptAt: null,
+    });
+    await expect(database.query(
+      "SELECT message_id FROM messaging_inbox WHERE message_id = $1",
+      [message.messageId],
+    )).resolves.toMatchObject({ rows: [] });
+  }, TEST_TIMEOUT);
+
+  it("serializes different terminal messages for the same execution", async () => {
+    if (!database || !projectRepository || !queueRepository || !jobRepository || !executionRepository || !jobEventRepository) {
+      throw new Error("Concurrent terminal event dependencies were not initialized");
+    }
+
+    const project = createProject({ slug: "concurrent-terminal-events" });
+    const queue = createQueue({
+      projectId: project.id,
+      name: "terminal-events",
+      concurrency: 2,
+      maxAttempts: 1,
+      timeoutMs: 1_000,
+      retryPolicy: { strategy: "fixed", baseDelayMs: 0 },
+      enabled: true,
+    });
+    const job = {
+      ...createJob({ projectId: project.id, queueId: queue.id, payload: {} }),
+      status: JobStatus.RUNNING,
+    } as const;
+    const execution = {
+      ...createExecution({ jobId: job.id }),
+      status: ExecutionStatus.RUNNING,
+    } as const;
+    const completedAt = "2026-08-20T12:00:01.000Z";
+    const success: ExecutionSucceeded = {
+      messageId: "msg_concurrent_success",
+      messageType: "execution.succeeded",
+      version: 1,
+      occurredAt: completedAt,
+      correlationId: job.id,
+      payload: { executionId: execution.id, completedAt, result: { delivered: true } },
+    };
+    const failure: ExecutionFailed = {
+      messageId: "msg_concurrent_failure",
+      messageType: "execution.failed",
+      version: 1,
+      occurredAt: completedAt,
+      correlationId: job.id,
+      payload: {
+        executionId: execution.id,
+        completedAt,
+        error: { type: "Error", message: "Concurrent failure", retryable: true },
+      },
+    };
+
+    await projectRepository.create(project);
+    await queueRepository.create(queue);
+    await jobRepository.create(job);
+    await executionRepository.create(execution);
+    const queueLookup = createQueueLookup(queueRepository);
+
+    const outcomes = await Promise.allSettled([
+      processInboxMessage({
+        database,
+        messageId: success.messageId,
+        messageType: success.messageType,
+        handler: (transaction) => handleExecutionSucceeded({
+          executionRepository,
+          jobRepository,
+          jobEventRepository,
+          message: success,
+          database: transaction,
+        }),
+      }),
+      processInboxMessage({
+        database,
+        messageId: failure.messageId,
+        messageType: failure.messageType,
+        handler: (transaction) => handleExecutionFailed({
+          executionRepository,
+          jobRepository,
+          jobEventRepository,
+          queueLookup,
+          message: failure,
+          database: transaction,
+        }),
+      }),
+    ]);
+    const persistedExecution = await executionRepository.findById(execution.id);
+    const persistedJob = await jobRepository.findByJobId(job.id);
+    const conflicts = outcomes.filter(
+      (outcome) => outcome.status === "rejected"
+        && typeof outcome.reason === "object"
+        && outcome.reason !== null
+        && "code" in outcome.reason
+        && outcome.reason.code === EXECUTION_ALREADY_TERMINAL,
+    );
+
+    expect(outcomes.filter((outcome) => outcome.status === "fulfilled")).toHaveLength(1);
+    expect(conflicts).toHaveLength(1);
+    expect([ExecutionStatus.SUCCEEDED, ExecutionStatus.FAILED]).toContain(persistedExecution?.status);
+    expect(persistedJob?.status).toBe(
+      persistedExecution?.status === ExecutionStatus.FAILED ? JobStatus.DEAD : JobStatus.SUCCEEDED,
+    );
+  }, TEST_TIMEOUT);
+});

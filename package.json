@@ -1,0 +1,12 @@
+{
+  "name": "jobs-architecture",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.30.3",
+  "scripts": {
+    "build": "pnpm --filter @jobs-architecture/protocol build && pnpm --filter @jobs-architecture/control-plane build && pnpm --filter @jobs-architecture/cli build && pnpm --filter @jobs-architecture/worker build",
+    "test": "pnpm --filter @jobs-architecture/control-plane test && pnpm --filter @jobs-architecture/cli test && pnpm --filter @jobs-architecture/worker test",
+    "test:e2e": "pnpm --filter @jobs-architecture/control-plane exec vitest run --pool=threads --poolOptions.threads.singleThread --root ../.. tests/e2e",
+    "typecheck": "pnpm --filter @jobs-architecture/protocol typecheck && pnpm --filter @jobs-architecture/control-plane typecheck && pnpm --filter @jobs-architecture/cli typecheck && pnpm --filter @jobs-architecture/worker typecheck"
+  }
+}

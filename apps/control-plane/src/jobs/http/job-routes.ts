@@ -1,0 +1,138 @@
+import type { FastifyInstance } from "fastify";
+import { isResourceId } from "../../shared/ids/id.js";
+import { sendError } from "../../shared/http/error-handler.js";
+import type { ProjectLookup } from "../../projects/application/project-lookup.js";
+import type { QueueLookup } from "../../queues/application/queue-lookup.js";
+import type { ExecutionCoordinator } from "../../executions/application/execution-coordinator.js";
+import { getJob } from "../application/get-job.js";
+import type { JobRepository } from "../application/job-repository.js";
+import { submitJob } from "../application/submit-job.js";
+import type { JobOptions, JsonValue } from "../domain/job.js";
+
+type JobParams = Readonly<{
+  projectId: string;
+  jobId?: string;
+}>;
+
+type CreateJobBody = Readonly<{
+  type: string;
+  queue: string;
+  payload: JsonValue;
+  options?: JobOptions;
+}>;
+
+type RegisterJobRoutesDependencies = Readonly<{
+  projectLookup: ProjectLookup;
+  queueLookup: QueueLookup;
+  jobRepository: JobRepository;
+  executionCoordinator: ExecutionCoordinator;
+}>;
+
+const jobBodySchema = {
+  type: "object",
+  required: ["type", "queue", "payload"],
+  additionalProperties: false,
+  properties: {
+    type: { type: "string", minLength: 1 },
+    queue: { type: "string", minLength: 1 },
+    payload: {},
+    options: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        maxAttempts: { type: "integer", minimum: 1 },
+        timeoutMs: { type: "integer", minimum: 1 },
+      },
+    },
+  },
+};
+
+const toResponse = (job: Readonly<{ id: string; type: string; status: string; createdAt: string }>, queue: string) => ({
+  id: job.id,
+  type: job.type,
+  status: job.status,
+  queue,
+  createdAt: job.createdAt,
+});
+
+const toGetResponse = (
+  job: Readonly<{
+    id: string;
+    type: string;
+    status: string;
+    nextAttemptAt: string | null;
+    createdAt: string;
+  }>,
+  queue: string,
+  maxAttempts: number,
+) => ({
+  ...toResponse(job, queue),
+  nextAttemptAt: job.nextAttemptAt,
+  maxAttempts,
+});
+
+export const registerJobRoutes = (
+  app: FastifyInstance,
+  { projectLookup, queueLookup, jobRepository, executionCoordinator }: RegisterJobRoutesDependencies,
+): void => {
+  app.post<{ Params: JobParams; Body: CreateJobBody }>(
+    "/api/v1/projects/:projectId/jobs",
+    { schema: { body: jobBodySchema } },
+    async (request, reply) => {
+      if (!isResourceId(request.params.projectId, "prj")) {
+        return sendError(request, reply, 404, "PROJECT_NOT_FOUND");
+      }
+
+      const idempotencyKey = request.headers["idempotency-key"];
+
+      if (idempotencyKey !== undefined && (typeof idempotencyKey !== "string" || idempotencyKey.trim().length === 0)) {
+        return sendError(request, reply, 400, "VALIDATION_ERROR");
+      }
+
+      const result = await submitJob({
+        projectLookup,
+        queueLookup,
+        jobRepository,
+        executionCoordinator,
+        idempotencyKey,
+        job: {
+          projectId: request.params.projectId,
+          queueName: request.body.queue,
+          type: request.body.type,
+          payload: request.body.payload,
+          options: request.body.options,
+        },
+      });
+
+      if (!result.ok) {
+        return sendError(request, reply, result.error === "IDEMPOTENCY_KEY_CONFLICT" ? 409 : 404, result.error);
+      }
+
+      return reply.code(201).send(toResponse(result.job, result.queueName));
+    },
+  );
+
+  app.get<{ Params: JobParams }>("/api/v1/projects/:projectId/jobs/:jobId", async (request, reply) => {
+    if (!isResourceId(request.params.projectId, "prj")) {
+      return sendError(request, reply, 404, "PROJECT_NOT_FOUND");
+    }
+
+    if (!request.params.jobId || !isResourceId(request.params.jobId, "job")) {
+      return sendError(request, reply, 404, "JOB_NOT_FOUND");
+    }
+
+    const result = await getJob({
+      projectLookup,
+      queueLookup,
+      jobRepository,
+      projectId: request.params.projectId,
+      jobId: request.params.jobId,
+    });
+
+    if (!result.ok) {
+      return sendError(request, reply, 404, result.error);
+    }
+
+    return toGetResponse(result.job, result.queueName, result.maxAttempts);
+  });
+};

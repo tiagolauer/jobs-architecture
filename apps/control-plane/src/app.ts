@@ -1,0 +1,54 @@
+import Fastify from "fastify";
+import type { JobRepository } from "./jobs/application/job-repository.js";
+import type { ExecutionCoordinator } from "./executions/application/execution-coordinator.js";
+import type { ExecutionRepository } from "./executions/application/execution-repository.js";
+import { registerExecutionRoutes } from "./executions/http/execution-routes.js";
+import { registerJobRoutes } from "./jobs/http/job-routes.js";
+import { createProjectLookup } from "./projects/application/project-lookup.js";
+import type { ProjectRepository } from "./projects/application/project-repository.js";
+import { registerProjectRoutes } from "./projects/http/project-routes.js";
+import type { QueueRepository } from "./queues/application/queue-repository.js";
+import { createQueueLookup } from "./queues/application/queue-lookup.js";
+import { registerQueueRoutes } from "./queues/http/queue-routes.js";
+import { registerErrorHandler } from "./shared/http/error-handler.js";
+
+type BuildAppDependencies = Readonly<{
+  projectRepository: ProjectRepository;
+  queueRepository: QueueRepository;
+  jobRepository: JobRepository;
+  executionRepository?: ExecutionRepository;
+  executionCoordinator?: ExecutionCoordinator;
+}>;
+
+export const buildApp = ({ projectRepository, queueRepository, jobRepository, executionRepository, executionCoordinator }: BuildAppDependencies) => {
+  const app = Fastify({
+    ajv: {
+      customOptions: {
+        coerceTypes: false,
+        removeAdditional: false,
+      },
+    },
+  });
+
+  registerErrorHandler(app);
+  app.get("/health/live", async () => ({ status: "ok" }));
+  registerProjectRoutes(app, projectRepository);
+  const projectLookup = createProjectLookup(projectRepository);
+  const queueLookup = createQueueLookup(queueRepository);
+  registerQueueRoutes(app, { projectLookup, queueRepository });
+  registerJobRoutes(app, {
+    projectLookup,
+    queueLookup,
+    jobRepository,
+    executionCoordinator: executionCoordinator ?? {
+      dispatchJob: async () => {
+        throw new Error("Execution coordinator is required");
+      },
+    },
+  });
+  if (executionRepository) {
+    registerExecutionRoutes(app, { projectLookup, jobRepository, executionRepository });
+  }
+
+  return app;
+};

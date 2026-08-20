@@ -1,0 +1,22 @@
+import type { Job } from "../domain/job.js";
+import type { DatabaseSession } from "../../shared/database/types.js";
+
+export type IdempotencyRecord = Readonly<{
+  projectId: string;
+  key: string;
+  requestHash: string;
+  createdAt: string;
+}>;
+
+export type CreateIdempotentlyResult =
+  | Readonly<{ ok: true; job: Job; created: boolean }>
+  | Readonly<{ ok: false; error: "IDEMPOTENCY_KEY_CONFLICT" }>;
+
+export interface JobRepository {
+  create(job: Job): Promise<void>;
+  save(job: Job, database?: DatabaseSession): Promise<void>;
+  createIdempotently(job: Job, idempotency: IdempotencyRecord): Promise<CreateIdempotentlyResult>;
+  findById(projectId: string, jobId: string): Promise<Job | undefined>;
+  findByJobId(jobId: string, database?: DatabaseSession): Promise<Job | undefined>;
+  claimDueRetry(now: string, database: DatabaseSession): Promise<Job | undefined>;
+}

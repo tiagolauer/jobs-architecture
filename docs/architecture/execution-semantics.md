@@ -1,0 +1,83 @@
+# Execution Semantics
+
+This document records the reliability guarantees implemented through Milestone 3. PostgreSQL is the system of record, RabbitMQ is the execution transport, and delivery is at least once.
+
+> **Attention:** A handler can execute more than once. Handlers that create external side effects must be idempotent. Fencing tokens can help an external system reject stale attempts, but the platform cannot enforce fencing outside its own state.
+
+## Current guarantees
+
+| Concern | Current behavior |
+| --- | --- |
+| Job persistence | Yes. PostgreSQL persists the Job lifecycle, retry time, and reliability history. |
+| Execution persistence | Yes. Every attempt is a distinct persisted Execution with status, worker, lease, fencing token, timestamps, result, or error. |
+| Transactional dispatch | Yes. Job state, Execution, Job event, and Outbox event are committed atomically. |
+| Broker outage recovery | Yes. Pending Outbox rows remain unpublished and are retried; control plane subscriptions reconnect after RabbitMQ returns. |
+| Control plane restart recovery | Yes. Outbox, retry, lease, inbox, Job, and Execution state are rebuilt from PostgreSQL. |
+| Worker crash detection | Yes. Heartbeat-renewed leases expire and the reaper marks the Execution `ABANDONED`. |
+| Automatic retry | Yes. Retryable failures and abandoned Executions follow queue policy until success or `DEAD`. |
+| Backoff | Yes. Fixed and exponential strategies are supported, with a 300-second maximum delay. |
+| Lease | Yes. A running Execution has a renewable lease, 30 seconds by default. |
+| Heartbeat | Yes. Ready and draining workers report active Executions every 10 seconds by default; worker status becomes offline after 30 seconds without a heartbeat. |
+| Fencing tokens | Yes. Attempts expose monotonically increasing tokens within a Job. Enforcement in external systems is optional. |
+| Duplicate message tolerance | Yes for platform state. Inbox deduplication handles repeated message IDs, and equivalent terminal events are idempotent. Duplicate handler execution remains possible. |
+| Exactly-once execution | No. The platform uses at-least-once delivery. |
+
+## Lifecycle and recovery
+
+```text
+Job persisted
+    |
+    v
+Execution + Outbox committed
+    |
+    v
+RabbitMQ -> Worker -> started + ACK
+                         |
+                         v
+                  lease + heartbeat
+                    /         \
+                   v           v
+             terminal report  lease expiry
+                   |           |
+                   v           v
+          SUCCEEDED / FAILED  ABANDONED
+                               |
+                               v
+                        RETRYING / DEAD
+```
+
+A retry does not reopen the old Execution. The Retry Coordinator creates a new attempt with a new lease and a higher fencing token. PostgreSQL locking and the `(job_id, attempt)` uniqueness constraint prevent concurrent coordinators from creating the same attempt twice.
+
+## Duplicate handling
+
+- The Inbox records each consumed integration `messageId` in the same transaction as its state changes. Redelivery with the same ID becomes a no-op.
+- Two equivalent terminal messages with different IDs leave the existing terminal result unchanged.
+- A conflicting terminal event is rejected instead of changing an already terminal Execution.
+- Duplicate `execution.requested` delivery may run the handler more than once. It does not create another Execution record, but it can repeat external side effects.
+
+## Remaining failure windows
+
+### Broker confirm -> Outbox update
+
+RabbitMQ can confirm a publish and the process or database transaction can fail before `published_at` is committed. The Outbox row remains pending and can publish the request again. This is an intentional at-least-once trade-off.
+
+### Worker ACK -> crash
+
+The worker publishes `execution.started`, acknowledges the request, and then executes the handler. If it crashes, the lease eventually expires and the Execution becomes `ABANDONED`; retry policy can create a replacement attempt. Recovery is automatic, but completion waits for lease expiry and the replacement can overlap with an old handler that is still running but unable to heartbeat.
+
+### Handler side effect -> terminal report
+
+If RabbitMQ is temporarily unavailable after the handler finishes, the running worker keeps the Execution active, continues heartbeats, and retries the same terminal report with local backoff. This pending report exists only in worker memory. If the process dies after applying the side effect and before reporting it, lease recovery can execute the handler again.
+
+### Lease expiry and fencing
+
+Heartbeat renewal requires the current worker ID, lease ID, and fencing token. A stale worker cannot renew an old lease, but it may still reach external systems. Those systems must validate the fencing token or use their own idempotency mechanism; the platform provides the token but cannot enforce it universally.
+
+## Related
+
+- [Architecture overview](overview.md)
+- [ADR 012: At-Least-Once Delivery](../adr/012-at-least-once-delivery.md)
+- [ADR 013: Transactional Outbox](../adr/013-transactional-outbox.md)
+- [ADR 014: Execution Leases](../adr/014-execution-leases.md)
+- [ADR 015: Retry Policy Owned by the Domain](../adr/015-retry-policy-owned-by-domain.md)
+- [ADR 016: Fencing Tokens](../adr/016-fencing-tokens.md)

@@ -1,0 +1,47 @@
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+
+export type PublicErrorCode =
+  | "PROJECT_NOT_FOUND"
+  | "QUEUE_NOT_FOUND"
+  | "JOB_NOT_FOUND"
+  | "EXECUTION_NOT_FOUND"
+  | "PROJECT_SLUG_ALREADY_EXISTS"
+  | "QUEUE_NAME_ALREADY_EXISTS"
+  | "IDEMPOTENCY_KEY_CONFLICT"
+  | "VALIDATION_ERROR"
+  | "NOT_FOUND"
+  | "INTERNAL_SERVER_ERROR";
+
+const messages: Readonly<Record<PublicErrorCode, string>> = {
+  PROJECT_NOT_FOUND: "Project not found",
+  QUEUE_NOT_FOUND: "Queue not found",
+  JOB_NOT_FOUND: "Job not found",
+  EXECUTION_NOT_FOUND: "Execution not found",
+  PROJECT_SLUG_ALREADY_EXISTS: "Project slug already exists",
+  QUEUE_NAME_ALREADY_EXISTS: "Queue name already exists",
+  IDEMPOTENCY_KEY_CONFLICT: "Idempotency key conflicts with a different request",
+  VALIDATION_ERROR: "Request validation failed",
+  NOT_FOUND: "Route not found",
+  INTERNAL_SERVER_ERROR: "Internal server error",
+};
+
+export const sendError = (
+  request: FastifyRequest,
+  reply: FastifyReply,
+  statusCode: number,
+  code: PublicErrorCode,
+) => reply.code(statusCode).send({ error: { code, message: messages[code], requestId: request.id } });
+
+export const registerErrorHandler = (app: FastifyInstance): void => {
+  app.setErrorHandler((error, request, reply) => {
+    if (typeof error === "object" && error !== null && "validation" in error) {
+      return sendError(request, reply, 400, "VALIDATION_ERROR");
+    }
+
+    request.log.error(error);
+
+    return sendError(request, reply, 500, "INTERNAL_SERVER_ERROR");
+  });
+
+  app.setNotFoundHandler((request, reply) => sendError(request, reply, 404, "NOT_FOUND"));
+};

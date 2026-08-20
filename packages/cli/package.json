@@ -1,0 +1,17 @@
+{
+  "name": "@jobs-architecture/cli",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "runner": "./dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "test": "node --experimental-strip-types test/command.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^24.3.0",
+    "typescript": "^5.9.2"
+  }
+}

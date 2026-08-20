@@ -1,0 +1,169 @@
+import type { PoolClient } from "pg";
+import type { Database, DatabaseSession } from "../../shared/database/types.js";
+import type { Job, JobOptions, JsonValue } from "../domain/job.js";
+import type { JobStatus } from "../domain/job-status.js";
+import type { CreateIdempotentlyResult, IdempotencyRecord, JobRepository } from "../application/job-repository.js";
+import {
+  IDEMPOTENCY_KEYS_PROJECT_ID_KEY_UNIQUE_CONSTRAINT,
+  IDEMPOTENCY_KEYS_TABLE,
+} from "./idempotency-migration.js";
+import { JOBS_TABLE } from "./jobs-migration.js";
+
+type JobRow = Readonly<{
+  id: string;
+  project_id: string;
+  queue_id: string;
+  type: string;
+  payload: JsonValue;
+  options: JobOptions;
+  status: JobStatus;
+  scheduled_at: Date | null;
+  next_attempt_at: Date | null;
+  created_at: Date;
+}>;
+
+type IdempotentJobRow = JobRow & Readonly<{ request_hash: string }>;
+
+const toJob = (row: JobRow): Job => ({
+  id: row.id,
+  projectId: row.project_id,
+  queueId: row.queue_id,
+  type: row.type,
+  payload: row.payload,
+  options: row.options,
+  status: row.status,
+  scheduledAt: row.scheduled_at?.toISOString() ?? null,
+  nextAttemptAt: row.next_attempt_at?.toISOString() ?? null,
+  createdAt: row.created_at.toISOString(),
+});
+
+const insertJob = async (database: Database | PoolClient, job: Job): Promise<void> => {
+  await database.query(
+    `INSERT INTO ${JOBS_TABLE} (id, project_id, queue_id, type, payload, options, status, scheduled_at, next_attempt_at, created_at)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+    [
+      job.id,
+      job.projectId,
+      job.queueId,
+      job.type,
+      JSON.stringify(job.payload),
+      JSON.stringify(job.options),
+      job.status,
+      job.scheduledAt,
+      job.nextAttemptAt,
+      job.createdAt,
+    ],
+  );
+};
+
+const isIdempotencyKeyViolation = (error: unknown): boolean =>
+  typeof error === "object" &&
+  error !== null &&
+  "code" in error &&
+  error.code === "23505" &&
+  "constraint" in error &&
+  error.constraint === IDEMPOTENCY_KEYS_PROJECT_ID_KEY_UNIQUE_CONSTRAINT;
+
+export class PostgresJobRepository implements JobRepository {
+  constructor(private readonly database: Database) {}
+
+  async create(job: Job): Promise<void> {
+    await insertJob(this.database, job);
+  }
+
+  async save(job: Job, database: DatabaseSession = this.database): Promise<void> {
+    await database.query(
+      `UPDATE ${JOBS_TABLE}
+      SET status = $2, next_attempt_at = $3
+      WHERE id = $1`,
+      [job.id, job.status, job.nextAttemptAt],
+    );
+  }
+
+  async createIdempotently(job: Job, idempotency: IdempotencyRecord): Promise<CreateIdempotentlyResult> {
+    const client = await this.database.connect();
+
+    try {
+      await client.query("BEGIN");
+      await insertJob(client, job);
+      await client.query(
+        `INSERT INTO ${IDEMPOTENCY_KEYS_TABLE} (project_id, key, job_id, request_hash, created_at)
+        VALUES ($1, $2, $3, $4, $5)`,
+        [idempotency.projectId, idempotency.key, job.id, idempotency.requestHash, idempotency.createdAt],
+      );
+      await client.query("COMMIT");
+
+      return { ok: true, job, created: true };
+    } catch (error) {
+      await client.query("ROLLBACK");
+
+      if (!isIdempotencyKeyViolation(error)) {
+        throw error;
+      }
+
+      const existing = await this.findIdempotentJob(client, idempotency);
+
+      if (!existing) {
+        throw error;
+      }
+
+      return existing.request_hash === idempotency.requestHash
+        ? { ok: true, job: toJob(existing), created: false }
+        : { ok: false, error: "IDEMPOTENCY_KEY_CONFLICT" };
+    } finally {
+      client.release();
+    }
+  }
+
+  async findById(projectId: string, jobId: string): Promise<Job | undefined> {
+    const { rows } = await this.database.query<JobRow>(
+      `SELECT id, project_id, queue_id, type, payload, options, status, scheduled_at, next_attempt_at, created_at
+      FROM ${JOBS_TABLE}
+      WHERE project_id = $1 AND id = $2`,
+      [projectId, jobId],
+    );
+
+    return rows[0] ? toJob(rows[0]) : undefined;
+  }
+
+  async findByJobId(jobId: string, database: DatabaseSession = this.database): Promise<Job | undefined> {
+    const { rows } = await database.query<JobRow>(
+      `SELECT id, project_id, queue_id, type, payload, options, status, scheduled_at, next_attempt_at, created_at
+      FROM ${JOBS_TABLE}
+      WHERE id = $1`,
+      [jobId],
+    );
+
+    return rows[0] ? toJob(rows[0]) : undefined;
+  }
+
+  async claimDueRetry(now: string, database: DatabaseSession): Promise<Job | undefined> {
+    const { rows } = await database.query<JobRow>(
+      `SELECT id, project_id, queue_id, type, payload, options, status, scheduled_at, next_attempt_at, created_at
+      FROM ${JOBS_TABLE}
+      WHERE status = 'retrying' AND next_attempt_at <= $1
+      ORDER BY next_attempt_at, id
+      FOR UPDATE SKIP LOCKED
+      LIMIT 1`,
+      [now],
+    );
+
+    return rows[0] ? toJob(rows[0]) : undefined;
+  }
+
+  private async findIdempotentJob(
+    database: Database | PoolClient,
+    idempotency: IdempotencyRecord,
+  ): Promise<IdempotentJobRow | undefined> {
+    const { rows } = await database.query<IdempotentJobRow>(
+      `SELECT jobs.id, jobs.project_id, jobs.queue_id, jobs.type, jobs.payload, jobs.options, jobs.status,
+        jobs.scheduled_at, jobs.next_attempt_at, jobs.created_at, idempotency.request_hash
+      FROM ${IDEMPOTENCY_KEYS_TABLE} AS idempotency
+      JOIN ${JOBS_TABLE} AS jobs ON jobs.id = idempotency.job_id
+      WHERE idempotency.project_id = $1 AND idempotency.key = $2`,
+      [idempotency.projectId, idempotency.key],
+    );
+
+    return rows[0];
+  }
+}
