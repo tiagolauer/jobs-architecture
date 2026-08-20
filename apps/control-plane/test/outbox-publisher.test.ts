@@ -33,15 +33,36 @@ const event: OutboxEvent = {
   lastError: null,
 };
 
+const cancellationEvent: OutboxEvent = {
+  ...event,
+  id: "out_2",
+  eventType: "execution.cancel.requested",
+  payload: {
+    messageId: "cancel:exe_1",
+    messageType: "execution.cancel.requested",
+    version: 1,
+    occurredAt: "2026-08-20T12:01:00.000Z",
+    correlationId: "job_1",
+    payload: {
+      executionId: "exe_1",
+      jobId: "job_1",
+      workerId: "wrk_1",
+      reason: "user_requested",
+    },
+  },
+};
+
 class StubOutboxPublisherRepository implements OutboxPublisherRepository {
   limit: number | undefined;
+
+  constructor(private readonly eventToPublish: OutboxEvent = event) {}
 
   async publishBatch(
     limit: number,
     publish: (outboxEvent: OutboxEvent) => Promise<void>,
   ): Promise<OutboxPublishResult> {
     this.limit = limit;
-    await publish(event);
+    await publish(this.eventToPublish);
 
     return { claimed: 1, published: 1, failed: 0 };
   }
@@ -76,5 +97,17 @@ describe("OutboxPublisher", () => {
         message: event.payload,
       },
     ]);
+  });
+
+  it("publishes cancellation requests to the assigned worker", async () => {
+    const messageBus = new StubMessageBus();
+    const publisher = new OutboxPublisher(new StubOutboxPublisherRepository(cancellationEvent), messageBus);
+
+    await publisher.publishBatch();
+
+    expect(messageBus.published).toEqual([{
+      routingKey: "project.prj_1.worker.wrk_1.execution.cancel.requested",
+      message: cancellationEvent.payload,
+    }]);
   });
 });

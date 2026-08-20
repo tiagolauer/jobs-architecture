@@ -108,6 +108,34 @@ const queueLookup: QueueLookup = {
 const fixedNow = (): Date => new Date("2026-08-15T12:00:00.000Z");
 
 describe("handleExecutionFailed", () => {
+  it.each([
+    { retryable: true, status: JobStatus.RETRYING, nextAttemptAt: "2026-08-15T12:00:05.000Z" },
+    { retryable: false, status: JobStatus.DEAD, nextAttemptAt: null },
+  ])("applies the existing failure decision after cancellation was requested", async ({ retryable, status, nextAttemptAt }) => {
+    const executionRepository = new InMemoryExecutionRepository();
+    const jobRepository = new InMemoryJobRepository();
+    const jobEventRepository = new InMemoryJobEventRepository();
+    const job = {
+      ...createJob({ projectId: queue.projectId, queueId: queue.id, payload: {} }),
+      status: JobStatus.CANCELLING,
+    } as const;
+    const execution = { ...createExecution({ jobId: job.id }), status: ExecutionStatus.RUNNING } as const;
+    executionRepository.executions.set(execution.id, execution);
+    jobRepository.jobs.set(job.id, job);
+
+    await handleExecutionFailed({
+      executionRepository,
+      jobRepository,
+      jobEventRepository,
+      queueLookup,
+      message: createFailedMessage(execution.id, job.id, retryable),
+      now: fixedNow,
+    });
+
+    expect(executionRepository.executions.get(execution.id)).toMatchObject({ status: ExecutionStatus.FAILED });
+    expect(jobRepository.jobs.get(job.id)).toEqual({ ...job, status, nextAttemptAt });
+  });
+
   it("schedules a retry using the queue policy", async () => {
     const executionRepository = new InMemoryExecutionRepository();
     const jobRepository = new InMemoryJobRepository();

@@ -14,6 +14,10 @@ import type {
 import { createProject, type Project } from "../src/projects/domain/project.js";
 import type { CreateQueueRepositoryResult, QueueRepository } from "../src/queues/application/queue-repository.js";
 import { createQueue, type Queue } from "../src/queues/domain/queue.js";
+import type { DatabaseSession } from "../src/shared/database/types.js";
+import type { OutboxRepository } from "../src/shared/outbox/application/outbox-repository.js";
+import type { OutboxService } from "../src/shared/outbox/application/outbox-service.js";
+import type { OutboxEvent } from "../src/shared/outbox/domain/outbox-event.js";
 
 class InMemoryProjectRepository implements ProjectRepository {
   private readonly projects = new Map<string, Project>();
@@ -129,6 +133,26 @@ class InMemoryExecutionRepository implements ExecutionRepository {
 
   async listByJob(jobId: string): Promise<readonly Execution[]> {
     return [...this.executions.values()].filter((execution) => execution.jobId === jobId);
+  }
+
+  async findLatestByJobId(jobId: string): Promise<Execution | undefined> {
+    return [...this.executions.values()]
+      .filter((execution) => execution.jobId === jobId)
+      .sort((left, right) => right.attempt - left.attempt)[0];
+  }
+}
+
+class InMemoryOutboxRepository implements OutboxRepository {
+  readonly events: OutboxEvent[] = [];
+
+  async create(event: OutboxEvent): Promise<void> {
+    this.events.push(event);
+  }
+}
+
+class InMemoryOutboxService implements OutboxService {
+  async transaction<T>(operation: (database: DatabaseSession) => Promise<T>): Promise<T> {
+    return operation({} as DatabaseSession);
   }
 }
 
@@ -282,6 +306,45 @@ describe("job HTTP routes", () => {
     expect(second.statusCode).toBe(200);
     expect(second.json()).toEqual(first.json());
     await expect(jobRepository.findById(project.id, job.id)).resolves.toMatchObject({ status: JobStatus.CANCELLED });
+  });
+
+  it("returns cancelling for a running job without duplicating its request", async () => {
+    const projectRepository = new InMemoryProjectRepository();
+    const jobRepository = new InMemoryJobRepository();
+    const executionRepository = new InMemoryExecutionRepository();
+    const outboxRepository = new InMemoryOutboxRepository();
+    const project = createProject({ slug: "cancel-running" });
+    const job: Job = {
+      ...createJob({ projectId: project.id, queueId: "que_550e8400-e29b-41d4-a716-446655440000", payload: {} }),
+      status: JobStatus.RUNNING,
+    };
+    const execution = {
+      ...createExecution({ jobId: job.id }),
+      status: ExecutionStatus.RUNNING,
+      workerId: "wrk_550e8400-e29b-41d4-a716-446655440000",
+    } as const;
+    await projectRepository.create(project);
+    await jobRepository.create(job);
+    await executionRepository.create(execution);
+    const app = buildApp({
+      projectRepository,
+      queueRepository: new InMemoryQueueRepository(),
+      jobRepository,
+      executionRepository,
+      outboxRepository,
+      outboxService: new InMemoryOutboxService(),
+      executionCoordinator,
+    });
+    apps.push(app);
+
+    const request = { method: "POST" as const, url: `/api/v1/projects/${project.id}/jobs/${job.id}/cancel` };
+    const first = await app.inject(request);
+    const second = await app.inject(request);
+
+    expect(first.statusCode).toBe(200);
+    expect(first.json()).toEqual({ id: job.id, status: "cancelling" });
+    expect(second.json()).toEqual(first.json());
+    expect(outboxRepository.events).toHaveLength(1);
   });
 
   it("isolates cancellation by project and rejects jobs that started dispatching", async () => {

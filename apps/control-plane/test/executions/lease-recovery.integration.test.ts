@@ -14,7 +14,10 @@ import { executionStartedAtMigration } from "../../src/executions/infrastructure
 import { executionsMigration } from "../../src/executions/infrastructure/executions-migration.js";
 import { PostgresExecutionRepository } from "../../src/executions/infrastructure/postgres-execution-repository.js";
 import { createJob, type Job } from "../../src/jobs/domain/job.js";
+import { JobEventType } from "../../src/jobs/domain/job-event.js";
 import { JobStatus } from "../../src/jobs/domain/job-status.js";
+import { jobCancellationMigration } from "../../src/jobs/infrastructure/job-cancellation-migration.js";
+import { jobCancellationValidationMigration } from "../../src/jobs/infrastructure/job-cancellation-validation-migration.js";
 import { jobRetryLifecycleMigration } from "../../src/jobs/infrastructure/job-retry-lifecycle-migration.js";
 import { jobsMigration } from "../../src/jobs/infrastructure/jobs-migration.js";
 import { PostgresJobRepository } from "../../src/jobs/infrastructure/postgres-job-repository.js";
@@ -68,6 +71,8 @@ describeDocker("execution lease recovery", () => {
       jobsMigration,
       scheduledJobsDueIndexMigration,
       jobRetryLifecycleMigration,
+      jobCancellationMigration,
+      jobCancellationValidationMigration,
       executionsMigration,
       executionStartedAtMigration,
       executionCompletionMigration,
@@ -257,6 +262,24 @@ describeDocker("execution lease recovery", () => {
     expect(processed.reduce((total, count) => total + count, 0)).toBe(1);
     await expect(executionRepository.listByJob(job.id)).resolves.toEqual([
       expect.objectContaining({ status: ExecutionStatus.ABANDONED }),
+    ]);
+  }, TEST_TIMEOUT);
+
+  it("lets cancellation win when a cancelling job lease expires", async () => {
+    const { job, executions } = await createScenario("lease-cancelling");
+    await jobRepository.save({ ...job, status: JobStatus.CANCELLING });
+
+    await expect(createReaper().runOnce()).resolves.toBe(1);
+
+    await expect(executionRepository.findById(executions[0]!.id)).resolves.toMatchObject({
+      status: ExecutionStatus.ABANDONED,
+    });
+    await expect(jobRepository.findById(job.projectId, job.id)).resolves.toMatchObject({
+      status: JobStatus.CANCELLED,
+      nextAttemptAt: null,
+    });
+    await expect(jobEventRepository.listByJob(job.projectId, job.id)).resolves.toMatchObject([
+      { type: JobEventType.EXECUTION_ABANDONED },
     ]);
   }, TEST_TIMEOUT);
 

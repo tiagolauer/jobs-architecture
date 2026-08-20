@@ -3,6 +3,7 @@ export const JobStatus = {
   PENDING: "pending",
   QUEUED: "queued",
   RUNNING: "running",
+  CANCELLING: "cancelling",
   RETRYING: "retrying",
   SUCCEEDED: "succeeded",
   FAILED: "failed",

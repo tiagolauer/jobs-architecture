@@ -1,4 +1,5 @@
 import type {
+  ExecutionCancelRequestedPayload,
   ExecutionFailedPayload,
   ExecutionRequestedPayload,
   ExecutionStartedPayload,
@@ -9,6 +10,7 @@ import type {
 } from "./types.js";
 
 export type ExecutionRequestedMessage = MessageEnvelope<ExecutionRequestedPayload>;
+export type ExecutionCancelRequestedMessage = MessageEnvelope<ExecutionCancelRequestedPayload>;
 export type ExecutionStartedMessage = MessageEnvelope<ExecutionStartedPayload>;
 export type ExecutionSucceededMessage = MessageEnvelope<ExecutionSucceededPayload>;
 export type ExecutionFailedMessage = MessageEnvelope<ExecutionFailedPayload>;

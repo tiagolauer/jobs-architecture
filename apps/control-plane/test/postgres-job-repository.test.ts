@@ -5,6 +5,8 @@ import { PostgresJobRepository } from "../src/jobs/infrastructure/postgres-job-r
 import { idempotencyMigration } from "../src/jobs/infrastructure/idempotency-migration.js";
 import { jobsMigration } from "../src/jobs/infrastructure/jobs-migration.js";
 import { jobRetryLifecycleMigration } from "../src/jobs/infrastructure/job-retry-lifecycle-migration.js";
+import { jobCancellationMigration } from "../src/jobs/infrastructure/job-cancellation-migration.js";
+import { jobCancellationValidationMigration } from "../src/jobs/infrastructure/job-cancellation-validation-migration.js";
 import { JobStatus } from "../src/jobs/domain/job-status.js";
 import { createProject } from "../src/projects/domain/project.js";
 import { PostgresProjectRepository } from "../src/projects/infrastructure/postgres-project-repository.js";
@@ -35,6 +37,8 @@ describe("PostgresJobRepository", () => {
       jobsMigration,
       scheduledJobsDueIndexMigration,
       jobRetryLifecycleMigration,
+      jobCancellationMigration,
+      jobCancellationValidationMigration,
       idempotencyMigration,
     ]);
     projectRepository = new PostgresProjectRepository(database);

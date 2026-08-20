@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  type ExecutionCancelRequested,
+  executionCancelRequestedSchema,
   executionFailedSchema,
   executionRequestedSchema,
   executionStartedSchema,
@@ -26,9 +28,37 @@ const requestedMessage = {
   },
 };
 
+const cancellationMessage: ExecutionCancelRequested = {
+  messageId: "msg_cancel_001",
+  messageType: "execution.cancel.requested",
+  version: 1,
+  occurredAt: "2026-08-20T12:00:00.000Z",
+  correlationId: "job_001",
+  payload: {
+    executionId: "exe_001",
+    jobId: "job_001",
+    workerId: "wrk_001",
+    reason: "user_requested",
+  },
+};
+
 describe("worker protocol", () => {
   it("validates execution.requested messages", () => {
     expect(executionRequestedSchema.parse(requestedMessage)).toEqual(requestedMessage);
+  });
+
+  it("validates execution.cancel.requested version 1 messages", () => {
+    expect(executionCancelRequestedSchema.parse(cancellationMessage)).toEqual(cancellationMessage);
+  });
+
+  it("rejects unsupported execution.cancel.requested versions with the protocol error", () => {
+    expect(parseProtocolMessage({ ...cancellationMessage, version: 2 })).toEqual({
+      ok: false,
+      error: {
+        code: "UNSUPPORTED_MESSAGE_VERSION",
+        message: "Unsupported message version: 2",
+      },
+    });
   });
 
   it("validates execution.started messages with the execution and job identity", () => {

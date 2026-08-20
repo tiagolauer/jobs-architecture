@@ -4,6 +4,9 @@ import { sendError } from "../../shared/http/error-handler.js";
 import type { ProjectLookup } from "../../projects/application/project-lookup.js";
 import type { QueueLookup } from "../../queues/application/queue-lookup.js";
 import type { ExecutionCoordinator } from "../../executions/application/execution-coordinator.js";
+import type { ExecutionRepository } from "../../executions/application/execution-repository.js";
+import type { OutboxRepository } from "../../shared/outbox/application/outbox-repository.js";
+import type { OutboxService } from "../../shared/outbox/application/outbox-service.js";
 import { cancelJob } from "../application/cancel-job.js";
 import { getJob } from "../application/get-job.js";
 import type { JobRepository } from "../application/job-repository.js";
@@ -28,6 +31,9 @@ type RegisterJobRoutesDependencies = Readonly<{
   queueLookup: QueueLookup;
   jobRepository: JobRepository;
   executionCoordinator: ExecutionCoordinator;
+  executionRepository?: ExecutionRepository;
+  outboxRepository?: OutboxRepository;
+  outboxService?: OutboxService;
 }>;
 
 const jobBodySchema = {
@@ -83,7 +89,15 @@ const toGetResponse = (
 
 export const registerJobRoutes = (
   app: FastifyInstance,
-  { projectLookup, queueLookup, jobRepository, executionCoordinator }: RegisterJobRoutesDependencies,
+  {
+    projectLookup,
+    queueLookup,
+    jobRepository,
+    executionCoordinator,
+    executionRepository,
+    outboxRepository,
+    outboxService,
+  }: RegisterJobRoutesDependencies,
 ): void => {
   app.post<{ Params: JobParams; Body: CreateJobBody }>(
     "/api/v1/projects/:projectId/jobs",
@@ -170,6 +184,9 @@ export const registerJobRoutes = (
     const result = await cancelJob({
       projectLookup,
       jobRepository,
+      executionRepository,
+      outboxRepository,
+      outboxService,
       projectId: request.params.projectId,
       jobId: request.params.jobId,
     });

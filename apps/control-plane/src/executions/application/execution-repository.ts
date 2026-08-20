@@ -10,6 +10,10 @@ export interface ExecutionRepository {
   ): Promise<Execution | undefined>;
   save(execution: Execution, database?: DatabaseSession): Promise<void>;
   listByJob(jobId: string): Promise<readonly Execution[]>;
-  findLatestByJobId(jobId: string, database?: DatabaseSession): Promise<Execution | undefined>;
+  findLatestByJobId(
+    jobId: string,
+    database?: DatabaseSession,
+    options?: Readonly<{ forUpdate?: boolean }>,
+  ): Promise<Execution | undefined>;
   claimExpiredLease(now: string, database: DatabaseSession): Promise<Execution | undefined>;
 }

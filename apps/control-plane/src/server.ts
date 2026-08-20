@@ -51,6 +51,8 @@ import { LeaseReaper } from "./executions/application/lease-reaper.js";
 import { jobEventsMigration } from "./jobs/infrastructure/job-events-migration.js";
 import { PostgresJobEventRepository } from "./jobs/infrastructure/postgres-job-event-repository.js";
 import { SchedulerCoordinator } from "./scheduling/application/scheduler-coordinator.js";
+import { jobCancellationMigration } from "./jobs/infrastructure/job-cancellation-migration.js";
+import { jobCancellationValidationMigration } from "./jobs/infrastructure/job-cancellation-validation-migration.js";
 
 const connectionString = process.env.DATABASE_URL;
 const rabbitMqUrl = process.env.RABBITMQ_URL;
@@ -80,6 +82,8 @@ await migrate(database, [
   eventsOutboxMigration,
   messagingInboxMigration,
   jobRetryLifecycleMigration,
+  jobCancellationMigration,
+  jobCancellationValidationMigration,
   executionAttemptsMigration,
   jobEventsMigration,
 ]);
@@ -228,6 +232,8 @@ const app = buildApp({
   queueRepository,
   jobRepository,
   executionRepository,
+  outboxRepository,
+  outboxService,
   executionCoordinator: createExecutionCoordinator({
     jobRepository,
     executionRepository,

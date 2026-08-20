@@ -1,4 +1,9 @@
-import { executionRequestedSchema, type MessageBus } from "@jobs-architecture/protocol";
+import {
+  executionCancelRequestedSchema,
+  executionRequestedSchema,
+  type MessageBus,
+  type MessageEnvelope,
+} from "@jobs-architecture/protocol";
 import type { OutboxPublisherRepository, OutboxPublishResult } from "./outbox-repository.js";
 import type { OutboxEvent } from "../domain/outbox-event.js";
 
@@ -8,17 +13,32 @@ const POLL_INTERVAL_MS = 1_000;
 const executionRoutingKey = (projectId: string, queueName: string): string =>
   `project.${projectId}.queue.${queueName}`;
 
-const toPublication = (event: OutboxEvent) => {
-  if (event.eventType !== "execution.requested") {
-    throw new Error(`Unsupported outbox event type: ${event.eventType}`);
+const workerCancellationRoutingKey = (projectId: string, workerId: string): string =>
+  `project.${projectId}.worker.${workerId}.execution.cancel.requested`;
+
+const toPublication = (event: OutboxEvent): Readonly<{
+  routingKey: string;
+  message: MessageEnvelope<unknown, string>;
+}> => {
+  if (event.eventType === "execution.requested") {
+    const message = executionRequestedSchema.parse(event.payload);
+
+    return {
+      routingKey: executionRoutingKey(event.projectId, message.payload.queue),
+      message,
+    };
   }
 
-  const message = executionRequestedSchema.parse(event.payload);
+  if (event.eventType === "execution.cancel.requested") {
+    const message = executionCancelRequestedSchema.parse(event.payload);
 
-  return {
-    routingKey: executionRoutingKey(event.projectId, message.payload.queue),
-    message,
-  };
+    return {
+      routingKey: workerCancellationRoutingKey(event.projectId, message.payload.workerId),
+      message,
+    };
+  }
+
+  throw new Error(`Unsupported outbox event type: ${event.eventType}`);
 };
 
 export class OutboxPublisher {

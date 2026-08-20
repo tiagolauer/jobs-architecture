@@ -113,13 +113,15 @@ export class PostgresExecutionRepository implements ExecutionRepository {
   async findLatestByJobId(
     jobId: string,
     database: DatabaseSession = this.database,
+    options?: Readonly<{ forUpdate?: boolean }>,
   ): Promise<Execution | undefined> {
     const { rows } = await database.query<ExecutionRow>(
       `SELECT id, job_id, attempt, status, worker_id, started_at, finished_at, lease_id, lease_expires_at, fencing_token, result, error, created_at
       FROM ${EXECUTIONS_TABLE}
       WHERE job_id = $1
       ORDER BY attempt DESC
-      LIMIT 1`,
+      LIMIT 1
+      ${options?.forUpdate ? "FOR UPDATE" : ""}`,
       [jobId],
     );
 

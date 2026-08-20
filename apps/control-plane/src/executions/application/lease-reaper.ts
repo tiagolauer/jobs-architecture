@@ -1,6 +1,8 @@
 import type { JobRepository } from "../../jobs/application/job-repository.js";
 import type { JobEventRepository } from "../../jobs/application/job-event-repository.js";
 import { createJobEvent, JobEventType } from "../../jobs/domain/job-event.js";
+import { transitionJob } from "../../jobs/domain/job-state-machine.js";
+import { JobStatus } from "../../jobs/domain/job-status.js";
 import type { QueueLookup } from "../../queues/application/queue-lookup.js";
 import type { OutboxService } from "../../shared/outbox/application/outbox-service.js";
 import { transitionExecution } from "../domain/execution-state-machine.js";
@@ -59,6 +61,17 @@ export class LeaseReaper {
         metadata: { attempt: execution.attempt, workerId: execution.workerId },
         occurredAt: execution.leaseExpiresAt ?? now.toISOString(),
       }), database);
+
+      if (job.status === JobStatus.CANCELLING) {
+        await this.input.jobRepository.save({
+          ...job,
+          status: transitionJob(job.status, JobStatus.CANCELLED),
+          nextAttemptAt: null,
+        }, database);
+
+        return 1;
+      }
+
       const retryEvent = await applyJobRetryDecision({
         job,
         attempt: execution.attempt,

@@ -28,6 +28,8 @@ import { PostgresExecutionRepository } from "../../apps/control-plane/src/execut
 import { idempotencyMigration } from "../../apps/control-plane/src/jobs/infrastructure/idempotency-migration.js";
 import { jobsMigration } from "../../apps/control-plane/src/jobs/infrastructure/jobs-migration.js";
 import { jobRetryLifecycleMigration } from "../../apps/control-plane/src/jobs/infrastructure/job-retry-lifecycle-migration.js";
+import { jobCancellationMigration } from "../../apps/control-plane/src/jobs/infrastructure/job-cancellation-migration.js";
+import { jobCancellationValidationMigration } from "../../apps/control-plane/src/jobs/infrastructure/job-cancellation-validation-migration.js";
 import { jobEventsMigration } from "../../apps/control-plane/src/jobs/infrastructure/job-events-migration.js";
 import { PostgresJobEventRepository } from "../../apps/control-plane/src/jobs/infrastructure/postgres-job-event-repository.js";
 import { PostgresJobRepository } from "../../apps/control-plane/src/jobs/infrastructure/postgres-job-repository.js";
@@ -199,6 +201,8 @@ describeDocker("Distributed execution E2E (requires Docker: PostgreSQL + RabbitM
       jobsMigration,
       scheduledJobsDueIndexMigration,
       jobRetryLifecycleMigration,
+      jobCancellationMigration,
+      jobCancellationValidationMigration,
       idempotencyMigration,
       executionsMigration,
       executionStartedAtMigration,

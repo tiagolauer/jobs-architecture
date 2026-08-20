@@ -8,6 +8,20 @@ describe("job state machine", () => {
     expect(transitionJob(status, JobStatus.CANCELLED)).toBe(JobStatus.CANCELLED);
   });
 
+  it("moves a running job to cancelling", () => {
+    expect(transitionJob(JobStatus.RUNNING, JobStatus.CANCELLING)).toBe(JobStatus.CANCELLING);
+    expect(canTransitionJob(JobStatus.RUNNING, JobStatus.CANCELLED)).toBe(false);
+  });
+
+  it.each([
+    JobStatus.SUCCEEDED,
+    JobStatus.RETRYING,
+    JobStatus.DEAD,
+    JobStatus.CANCELLED,
+  ] as const)("allows cancelling jobs to resolve as %s", (status) => {
+    expect(transitionJob(JobStatus.CANCELLING, status)).toBe(status);
+  });
+
   it("allows every transition in the explicit table", () => {
     for (const [from, destinations] of Object.entries(JOB_STATE_TRANSITIONS) as Array<[
       JobStatusValue,

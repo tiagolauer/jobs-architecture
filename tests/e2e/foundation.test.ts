@@ -5,6 +5,8 @@ import { PostgresJobRepository } from "../../apps/control-plane/src/jobs/infrast
 import { idempotencyMigration } from "../../apps/control-plane/src/jobs/infrastructure/idempotency-migration.js";
 import { jobsMigration } from "../../apps/control-plane/src/jobs/infrastructure/jobs-migration.js";
 import { jobRetryLifecycleMigration } from "../../apps/control-plane/src/jobs/infrastructure/job-retry-lifecycle-migration.js";
+import { jobCancellationMigration } from "../../apps/control-plane/src/jobs/infrastructure/job-cancellation-migration.js";
+import { jobCancellationValidationMigration } from "../../apps/control-plane/src/jobs/infrastructure/job-cancellation-validation-migration.js";
 import { PostgresProjectRepository } from "../../apps/control-plane/src/projects/infrastructure/postgres-project-repository.js";
 import { projectsMigration } from "../../apps/control-plane/src/projects/infrastructure/projects-migration.js";
 import { PostgresQueueRepository } from "../../apps/control-plane/src/queues/infrastructure/postgres-queue-repository.js";
@@ -34,6 +36,8 @@ describeDocker("Control Plane foundation (requires Docker: PostgreSQL)", () => {
       jobsMigration,
       scheduledJobsDueIndexMigration,
       jobRetryLifecycleMigration,
+      jobCancellationMigration,
+      jobCancellationValidationMigration,
       idempotencyMigration,
     ]);
     projectRepository = new PostgresProjectRepository(database);
@@ -43,7 +47,7 @@ describeDocker("Control Plane foundation (requires Docker: PostgreSQL)", () => {
       projectRepository,
       queueRepository,
       jobRepository,
-      executionCoordinator: { dispatchJob: async () => "" },
+      executionCoordinator: { dispatchJob: async () => ({ ok: true, executionId: "exe_foundation" }) },
     });
     await app.ready();
   }, TEST_TIMEOUT);

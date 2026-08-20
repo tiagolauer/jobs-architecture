@@ -17,6 +17,8 @@ import { PostgresExecutionRepository } from "../../src/executions/infrastructure
 import { createJob, type Job } from "../../src/jobs/domain/job.js";
 import { JobStatus } from "../../src/jobs/domain/job-status.js";
 import { jobRetryLifecycleMigration } from "../../src/jobs/infrastructure/job-retry-lifecycle-migration.js";
+import { jobCancellationMigration } from "../../src/jobs/infrastructure/job-cancellation-migration.js";
+import { jobCancellationValidationMigration } from "../../src/jobs/infrastructure/job-cancellation-validation-migration.js";
 import { jobsMigration } from "../../src/jobs/infrastructure/jobs-migration.js";
 import { PostgresJobRepository } from "../../src/jobs/infrastructure/postgres-job-repository.js";
 import { jobEventsMigration } from "../../src/jobs/infrastructure/job-events-migration.js";
@@ -67,6 +69,8 @@ describeDocker("RetryCoordinator", () => {
       jobsMigration,
       scheduledJobsDueIndexMigration,
       jobRetryLifecycleMigration,
+      jobCancellationMigration,
+      jobCancellationValidationMigration,
       executionsMigration,
       executionStartedAtMigration,
       executionCompletionMigration,

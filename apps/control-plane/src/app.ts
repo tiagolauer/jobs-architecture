@@ -11,6 +11,8 @@ import type { QueueRepository } from "./queues/application/queue-repository.js";
 import { createQueueLookup } from "./queues/application/queue-lookup.js";
 import { registerQueueRoutes } from "./queues/http/queue-routes.js";
 import { registerErrorHandler } from "./shared/http/error-handler.js";
+import type { OutboxRepository } from "./shared/outbox/application/outbox-repository.js";
+import type { OutboxService } from "./shared/outbox/application/outbox-service.js";
 
 type BuildAppDependencies = Readonly<{
   projectRepository: ProjectRepository;
@@ -18,9 +20,19 @@ type BuildAppDependencies = Readonly<{
   jobRepository: JobRepository;
   executionRepository?: ExecutionRepository;
   executionCoordinator?: ExecutionCoordinator;
+  outboxRepository?: OutboxRepository;
+  outboxService?: OutboxService;
 }>;
 
-export const buildApp = ({ projectRepository, queueRepository, jobRepository, executionRepository, executionCoordinator }: BuildAppDependencies) => {
+export const buildApp = ({
+  projectRepository,
+  queueRepository,
+  jobRepository,
+  executionRepository,
+  executionCoordinator,
+  outboxRepository,
+  outboxService,
+}: BuildAppDependencies) => {
   const app = Fastify({
     ajv: {
       customOptions: {
@@ -40,6 +52,9 @@ export const buildApp = ({ projectRepository, queueRepository, jobRepository, ex
     projectLookup,
     queueLookup,
     jobRepository,
+    executionRepository,
+    outboxRepository,
+    outboxService,
     executionCoordinator: executionCoordinator ?? {
       dispatchJob: async () => {
         throw new Error("Execution coordinator is required");

@@ -89,6 +89,29 @@ const createSucceededMessage = (executionId: string, jobId: string): ExecutionSu
 });
 
 describe("handleExecutionSucceeded", () => {
+  it("accepts the first success after cancellation was requested", async () => {
+    const executionRepository = new InMemoryExecutionRepository();
+    const jobRepository = new InMemoryJobRepository();
+    const jobEventRepository = new InMemoryJobEventRepository();
+    const job = {
+      ...createJob({ projectId: "prj_cancelling_success", queueId: "que_001", payload: {} }),
+      status: JobStatus.CANCELLING,
+    } as const;
+    const execution = { ...createExecution({ jobId: job.id }), status: ExecutionStatus.RUNNING } as const;
+    executionRepository.executions.set(execution.id, execution);
+    jobRepository.jobs.set(job.id, job);
+
+    await handleExecutionSucceeded({
+      executionRepository,
+      jobRepository,
+      jobEventRepository,
+      message: createSucceededMessage(execution.id, job.id),
+    });
+
+    expect(executionRepository.executions.get(execution.id)).toMatchObject({ status: ExecutionStatus.SUCCEEDED });
+    expect(jobRepository.jobs.get(job.id)).toEqual({ ...job, status: JobStatus.SUCCEEDED });
+  });
+
   it("ignores a semantically equal success with a different messageId and key order", async () => {
     const executionRepository = new InMemoryExecutionRepository();
     const jobRepository = new InMemoryJobRepository();

@@ -11,6 +11,10 @@ import { executionReliabilityMigration } from "../../src/executions/infrastructu
 import { PostgresExecutionRepository } from "../../src/executions/infrastructure/postgres-execution-repository.js";
 import { createJob, type Job } from "../../src/jobs/domain/job.js";
 import { JobStatus } from "../../src/jobs/domain/job-status.js";
+import { createExecution } from "../../src/executions/domain/execution.js";
+import { ExecutionStatus } from "../../src/executions/domain/execution-status.js";
+import { jobCancellationMigration } from "../../src/jobs/infrastructure/job-cancellation-migration.js";
+import { jobCancellationValidationMigration } from "../../src/jobs/infrastructure/job-cancellation-validation-migration.js";
 import { jobsMigration } from "../../src/jobs/infrastructure/jobs-migration.js";
 import { jobRetryLifecycleMigration } from "../../src/jobs/infrastructure/job-retry-lifecycle-migration.js";
 import { PostgresJobRepository } from "../../src/jobs/infrastructure/postgres-job-repository.js";
@@ -72,6 +76,8 @@ describeDocker("transactional dispatch", () => {
       jobsMigration,
       scheduledJobsDueIndexMigration,
       jobRetryLifecycleMigration,
+      jobCancellationMigration,
+      jobCancellationValidationMigration,
       executionsMigration,
       executionStartedAtMigration,
       executionCompletionMigration,
@@ -198,5 +204,101 @@ describeDocker("transactional dispatch", () => {
       expect(outbox.rows[0]!.count).toBe("1");
       expect(dispatchResult).toMatchObject({ ok: true });
     }
+  }, TEST_TIMEOUT);
+
+  it("persists one running cancellation event atomically under repeated requests", async () => {
+    if (!database || !projectRepository || !queueRepository || !jobRepository || !executionRepository || !outboxRepository || !outboxService) {
+      throw new Error("Transactional dispatch dependencies were not initialized");
+    }
+
+    const project = createProject({ slug: "running-cancellation" });
+    const queue = createQueue({
+      projectId: project.id,
+      name: "emails",
+      concurrency: 1,
+      maxAttempts: 1,
+      timeoutMs: 1,
+      retryPolicy: { strategy: "fixed", baseDelayMs: 0 },
+      enabled: true,
+    });
+    const job = {
+      ...createJob({ projectId: project.id, queueId: queue.id, payload: {} }),
+      status: JobStatus.RUNNING,
+    } as const;
+    const execution = {
+      ...createExecution({ jobId: job.id }),
+      status: ExecutionStatus.RUNNING,
+      workerId: "wrk_550e8400-e29b-41d4-a716-446655440000",
+    } as const;
+    await projectRepository.create(project);
+    await queueRepository.create(queue);
+    await jobRepository.create(job);
+    await executionRepository.create(execution);
+
+    const input = {
+      projectLookup: createProjectLookup(projectRepository),
+      jobRepository,
+      executionRepository,
+      outboxRepository,
+      outboxService,
+      projectId: project.id,
+      jobId: job.id,
+    };
+    const results = await Promise.all([cancelJob(input), cancelJob(input)]);
+    const events = await database.query<{ event_type: string; payload: { payload: { workerId: string } } }>(
+      `SELECT event_type, payload FROM ${EVENTS_OUTBOX_TABLE} WHERE aggregate_id = $1`,
+      [execution.id],
+    );
+
+    expect(results).toEqual([
+      { ok: true, job: { ...job, status: JobStatus.CANCELLING } },
+      { ok: true, job: { ...job, status: JobStatus.CANCELLING } },
+    ]);
+    await expect(jobRepository.findById(project.id, job.id)).resolves.toMatchObject({ status: JobStatus.CANCELLING });
+    expect(events.rows).toEqual([{
+      event_type: "execution.cancel.requested",
+      payload: expect.objectContaining({ payload: expect.objectContaining({ workerId: execution.workerId }) }),
+    }]);
+  }, TEST_TIMEOUT);
+
+  it("rolls back a running cancellation when its outbox insert fails", async () => {
+    if (!projectRepository || !queueRepository || !jobRepository || !executionRepository || !outboxService) {
+      throw new Error("Transactional dispatch dependencies were not initialized");
+    }
+
+    const project = createProject({ slug: "running-cancellation-rollback" });
+    const queue = createQueue({
+      projectId: project.id,
+      name: "emails",
+      concurrency: 1,
+      maxAttempts: 1,
+      timeoutMs: 1,
+      retryPolicy: { strategy: "fixed", baseDelayMs: 0 },
+      enabled: true,
+    });
+    const job = {
+      ...createJob({ projectId: project.id, queueId: queue.id, payload: {} }),
+      status: JobStatus.RUNNING,
+    } as const;
+    const execution = {
+      ...createExecution({ jobId: job.id }),
+      status: ExecutionStatus.RUNNING,
+      workerId: "wrk_550e8400-e29b-41d4-a716-446655440000",
+    } as const;
+    await projectRepository.create(project);
+    await queueRepository.create(queue);
+    await jobRepository.create(job);
+    await executionRepository.create(execution);
+
+    await expect(cancelJob({
+      projectLookup: createProjectLookup(projectRepository),
+      jobRepository,
+      executionRepository,
+      outboxRepository: new FailingOutboxRepository(),
+      outboxService,
+      projectId: project.id,
+      jobId: job.id,
+    })).rejects.toThrow("Outbox insert failed");
+    await expect(jobRepository.findById(project.id, job.id)).resolves.toMatchObject({ status: JobStatus.RUNNING });
   }, TEST_TIMEOUT);
 });

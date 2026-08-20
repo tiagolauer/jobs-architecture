@@ -15,6 +15,8 @@ import { PostgresExecutionRepository } from "../src/executions/infrastructure/po
 import { createJob } from "../src/jobs/domain/job.js";
 import { JobStatus } from "../src/jobs/domain/job-status.js";
 import { jobRetryLifecycleMigration } from "../src/jobs/infrastructure/job-retry-lifecycle-migration.js";
+import { jobCancellationMigration } from "../src/jobs/infrastructure/job-cancellation-migration.js";
+import { jobCancellationValidationMigration } from "../src/jobs/infrastructure/job-cancellation-validation-migration.js";
 import { jobsMigration } from "../src/jobs/infrastructure/jobs-migration.js";
 import { PostgresJobRepository } from "../src/jobs/infrastructure/postgres-job-repository.js";
 import { jobEventsMigration } from "../src/jobs/infrastructure/job-events-migration.js";
@@ -67,6 +69,8 @@ describeDocker("inbox message deduplication", () => {
       jobsMigration,
       scheduledJobsDueIndexMigration,
       jobRetryLifecycleMigration,
+      jobCancellationMigration,
+      jobCancellationValidationMigration,
       executionsMigration,
       executionStartedAtMigration,
       executionCompletionMigration,
@@ -340,16 +344,116 @@ describeDocker("inbox message deduplication", () => {
     )).resolves.toMatchObject({ rows: [] });
   }, TEST_TIMEOUT);
 
-  it("serializes different terminal messages for the same execution", async () => {
+  it.each([JobStatus.RUNNING, JobStatus.CANCELLING] as const)(
+    "serializes different terminal messages for the same execution while the job is %s",
+    async (jobStatus) => {
+      if (!database || !projectRepository || !queueRepository || !jobRepository || !executionRepository || !jobEventRepository) {
+        throw new Error("Concurrent terminal event dependencies were not initialized");
+      }
+
+      const project = createProject({ slug: `concurrent-terminal-events-${jobStatus}` });
+      const queue = createQueue({
+        projectId: project.id,
+        name: "terminal-events",
+        concurrency: 2,
+        maxAttempts: 1,
+        timeoutMs: 1_000,
+        retryPolicy: { strategy: "fixed", baseDelayMs: 0 },
+        enabled: true,
+      });
+      const job = {
+        ...createJob({ projectId: project.id, queueId: queue.id, payload: {} }),
+        status: jobStatus,
+      } as const;
+      const execution = {
+        ...createExecution({ jobId: job.id }),
+        status: ExecutionStatus.RUNNING,
+      } as const;
+      const completedAt = "2026-08-20T12:00:01.000Z";
+      const success: ExecutionSucceeded = {
+        messageId: `msg_concurrent_success_${jobStatus}`,
+        messageType: "execution.succeeded",
+        version: 1,
+        occurredAt: completedAt,
+        correlationId: job.id,
+        payload: { executionId: execution.id, completedAt, result: { delivered: true } },
+      };
+      const failure: ExecutionFailed = {
+        messageId: `msg_concurrent_failure_${jobStatus}`,
+        messageType: "execution.failed",
+        version: 1,
+        occurredAt: completedAt,
+        correlationId: job.id,
+        payload: {
+          executionId: execution.id,
+          completedAt,
+          error: { type: "Error", message: "Concurrent failure", retryable: true },
+        },
+      };
+
+      await projectRepository.create(project);
+      await queueRepository.create(queue);
+      await jobRepository.create(job);
+      await executionRepository.create(execution);
+      const queueLookup = createQueueLookup(queueRepository);
+
+      const outcomes = await Promise.allSettled([
+        processInboxMessage({
+          database,
+          messageId: success.messageId,
+          messageType: success.messageType,
+          handler: (transaction) => handleExecutionSucceeded({
+            executionRepository,
+            jobRepository,
+            jobEventRepository,
+            message: success,
+            database: transaction,
+          }),
+        }),
+        processInboxMessage({
+          database,
+          messageId: failure.messageId,
+          messageType: failure.messageType,
+          handler: (transaction) => handleExecutionFailed({
+            executionRepository,
+            jobRepository,
+            jobEventRepository,
+            queueLookup,
+            message: failure,
+            database: transaction,
+          }),
+        }),
+      ]);
+      const persistedExecution = await executionRepository.findById(execution.id);
+      const persistedJob = await jobRepository.findByJobId(job.id);
+      const conflicts = outcomes.filter(
+        (outcome) => outcome.status === "rejected"
+          && typeof outcome.reason === "object"
+          && outcome.reason !== null
+          && "code" in outcome.reason
+          && outcome.reason.code === EXECUTION_ALREADY_TERMINAL,
+      );
+
+      expect(outcomes.filter((outcome) => outcome.status === "fulfilled")).toHaveLength(1);
+      expect(conflicts).toHaveLength(1);
+      expect([ExecutionStatus.SUCCEEDED, ExecutionStatus.FAILED]).toContain(persistedExecution?.status);
+      expect(persistedJob?.status).toBe(
+        persistedExecution?.status === ExecutionStatus.FAILED ? JobStatus.DEAD : JobStatus.SUCCEEDED,
+      );
+    },
+    TEST_TIMEOUT,
+  );
+
+  it("processes and deduplicates success after cancellation without retry loops", async () => {
     if (!database || !projectRepository || !queueRepository || !jobRepository || !executionRepository || !jobEventRepository) {
-      throw new Error("Concurrent terminal event dependencies were not initialized");
+      throw new Error("Cancelling inbox dependencies were not initialized");
     }
 
-    const project = createProject({ slug: "concurrent-terminal-events" });
+    const project = createProject({ slug: "cancelling-success-inbox" });
     const queue = createQueue({
       projectId: project.id,
-      name: "terminal-events",
-      concurrency: 2,
+      name: "cancelling-success",
+      concurrency: 1,
       maxAttempts: 1,
       timeoutMs: 1_000,
       retryPolicy: { strategy: "fixed", baseDelayMs: 0 },
@@ -357,82 +461,40 @@ describeDocker("inbox message deduplication", () => {
     });
     const job = {
       ...createJob({ projectId: project.id, queueId: queue.id, payload: {} }),
-      status: JobStatus.RUNNING,
+      status: JobStatus.CANCELLING,
     } as const;
-    const execution = {
-      ...createExecution({ jobId: job.id }),
-      status: ExecutionStatus.RUNNING,
-    } as const;
-    const completedAt = "2026-08-20T12:00:01.000Z";
-    const success: ExecutionSucceeded = {
-      messageId: "msg_concurrent_success",
+    const execution = { ...createExecution({ jobId: job.id }), status: ExecutionStatus.RUNNING } as const;
+    const message: ExecutionSucceeded = {
+      messageId: "msg_cancelling_success",
       messageType: "execution.succeeded",
       version: 1,
-      occurredAt: completedAt,
-      correlationId: job.id,
-      payload: { executionId: execution.id, completedAt, result: { delivered: true } },
-    };
-    const failure: ExecutionFailed = {
-      messageId: "msg_concurrent_failure",
-      messageType: "execution.failed",
-      version: 1,
-      occurredAt: completedAt,
+      occurredAt: "2026-08-20T12:00:01.000Z",
       correlationId: job.id,
       payload: {
         executionId: execution.id,
-        completedAt,
-        error: { type: "Error", message: "Concurrent failure", retryable: true },
+        completedAt: "2026-08-20T12:00:01.000Z",
+        result: { delivered: true },
       },
     };
-
     await projectRepository.create(project);
     await queueRepository.create(queue);
     await jobRepository.create(job);
     await executionRepository.create(execution);
-    const queueLookup = createQueueLookup(queueRepository);
-
-    const outcomes = await Promise.allSettled([
-      processInboxMessage({
-        database,
-        messageId: success.messageId,
-        messageType: success.messageType,
-        handler: (transaction) => handleExecutionSucceeded({
-          executionRepository,
-          jobRepository,
-          jobEventRepository,
-          message: success,
-          database: transaction,
-        }),
+    const deliver = () => processInboxMessage({
+      database,
+      messageId: message.messageId,
+      messageType: message.messageType,
+      handler: (transaction) => handleExecutionSucceeded({
+        executionRepository,
+        jobRepository,
+        jobEventRepository,
+        message,
+        database: transaction,
       }),
-      processInboxMessage({
-        database,
-        messageId: failure.messageId,
-        messageType: failure.messageType,
-        handler: (transaction) => handleExecutionFailed({
-          executionRepository,
-          jobRepository,
-          jobEventRepository,
-          queueLookup,
-          message: failure,
-          database: transaction,
-        }),
-      }),
-    ]);
-    const persistedExecution = await executionRepository.findById(execution.id);
-    const persistedJob = await jobRepository.findByJobId(job.id);
-    const conflicts = outcomes.filter(
-      (outcome) => outcome.status === "rejected"
-        && typeof outcome.reason === "object"
-        && outcome.reason !== null
-        && "code" in outcome.reason
-        && outcome.reason.code === EXECUTION_ALREADY_TERMINAL,
-    );
+    });
 
-    expect(outcomes.filter((outcome) => outcome.status === "fulfilled")).toHaveLength(1);
-    expect(conflicts).toHaveLength(1);
-    expect([ExecutionStatus.SUCCEEDED, ExecutionStatus.FAILED]).toContain(persistedExecution?.status);
-    expect(persistedJob?.status).toBe(
-      persistedExecution?.status === ExecutionStatus.FAILED ? JobStatus.DEAD : JobStatus.SUCCEEDED,
-    );
+    await expect(deliver()).resolves.toBe(true);
+    await expect(deliver()).resolves.toBe(false);
+    await expect(jobRepository.findByJobId(job.id)).resolves.toMatchObject({ status: JobStatus.SUCCEEDED });
   }, TEST_TIMEOUT);
 });

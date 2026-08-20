@@ -45,6 +45,8 @@ import { jobEventsMigration } from "../../apps/control-plane/src/jobs/infrastruc
 import { PostgresJobEventRepository } from "../../apps/control-plane/src/jobs/infrastructure/postgres-job-event-repository.js";
 import { idempotencyMigration } from "../../apps/control-plane/src/jobs/infrastructure/idempotency-migration.js";
 import { jobRetryLifecycleMigration } from "../../apps/control-plane/src/jobs/infrastructure/job-retry-lifecycle-migration.js";
+import { jobCancellationMigration } from "../../apps/control-plane/src/jobs/infrastructure/job-cancellation-migration.js";
+import { jobCancellationValidationMigration } from "../../apps/control-plane/src/jobs/infrastructure/job-cancellation-validation-migration.js";
 import { jobsMigration } from "../../apps/control-plane/src/jobs/infrastructure/jobs-migration.js";
 import { PostgresJobRepository } from "../../apps/control-plane/src/jobs/infrastructure/postgres-job-repository.js";
 import { createProjectLookup } from "../../apps/control-plane/src/projects/application/project-lookup.js";
@@ -86,6 +88,8 @@ const migrations = [
   scheduledJobsDueIndexMigration,
   idempotencyMigration,
   jobRetryLifecycleMigration,
+  jobCancellationMigration,
+  jobCancellationValidationMigration,
   executionsMigration,
   executionStartedAtMigration,
   executionCompletionMigration,
