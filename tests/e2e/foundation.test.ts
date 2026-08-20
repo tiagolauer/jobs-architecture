@@ -12,6 +12,7 @@ import { queuesMigration } from "../../apps/control-plane/src/queues/infrastruct
 import { createDatabase } from "../../apps/control-plane/src/shared/database/factory.js";
 import { migrate } from "../../apps/control-plane/src/shared/database/migrate.js";
 import type { Database } from "../../apps/control-plane/src/shared/database/types.js";
+import { scheduledJobsDueIndexMigration } from "../../apps/control-plane/src/scheduling/infrastructure/scheduled-jobs-due-index-migration.js";
 
 const TEST_TIMEOUT = 120_000;
 const describeDocker = isDockerAvailable() ? describe : describe.skip;
@@ -31,6 +32,7 @@ describeDocker("Control Plane foundation (requires Docker: PostgreSQL)", () => {
       projectsMigration,
       queuesMigration,
       jobsMigration,
+      scheduledJobsDueIndexMigration,
       jobRetryLifecycleMigration,
       idempotencyMigration,
     ]);

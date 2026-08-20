@@ -14,6 +14,7 @@ import { PostgresQueueRepository } from "../src/queues/infrastructure/postgres-q
 import { queuesMigration } from "../src/queues/infrastructure/queues-migration.js";
 import { createDatabase } from "../src/shared/database/factory.js";
 import { migrate } from "../src/shared/database/migrate.js";
+import { scheduledJobsDueIndexMigration } from "../src/scheduling/infrastructure/scheduled-jobs-due-index-migration.js";
 import type { Database } from "../src/shared/database/types.js";
 
 const TEST_TIMEOUT = 120_000;
@@ -32,6 +33,7 @@ describe("PostgresJobRepository", () => {
       projectsMigration,
       queuesMigration,
       jobsMigration,
+      scheduledJobsDueIndexMigration,
       jobRetryLifecycleMigration,
       idempotencyMigration,
     ]);

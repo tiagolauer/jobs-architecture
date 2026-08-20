@@ -1,0 +1,189 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createTestPostgres, isDockerAvailable } from "@jobs-architecture/testing";
+import { executionAttemptsMigration } from "../../src/executions/infrastructure/execution-attempts-migration.js";
+import { executionCompletionMigration } from "../../src/executions/infrastructure/execution-completion-migration.js";
+import { executionFailureMigration } from "../../src/executions/infrastructure/execution-failure-migration.js";
+import { executionReliabilityMigration } from "../../src/executions/infrastructure/execution-reliability-migration.js";
+import { executionStartedAtMigration } from "../../src/executions/infrastructure/execution-started-at-migration.js";
+import { executionsMigration } from "../../src/executions/infrastructure/executions-migration.js";
+import { PostgresExecutionRepository } from "../../src/executions/infrastructure/postgres-execution-repository.js";
+import { createJob, type Job } from "../../src/jobs/domain/job.js";
+import { JobEventType } from "../../src/jobs/domain/job-event.js";
+import { JobStatus } from "../../src/jobs/domain/job-status.js";
+import { jobEventsMigration } from "../../src/jobs/infrastructure/job-events-migration.js";
+import { jobRetryLifecycleMigration } from "../../src/jobs/infrastructure/job-retry-lifecycle-migration.js";
+import { jobsMigration } from "../../src/jobs/infrastructure/jobs-migration.js";
+import { PostgresJobEventRepository } from "../../src/jobs/infrastructure/postgres-job-event-repository.js";
+import { PostgresJobRepository } from "../../src/jobs/infrastructure/postgres-job-repository.js";
+import { createProject } from "../../src/projects/domain/project.js";
+import { projectsMigration } from "../../src/projects/infrastructure/projects-migration.js";
+import { PostgresProjectRepository } from "../../src/projects/infrastructure/postgres-project-repository.js";
+import { createQueueLookup } from "../../src/queues/application/queue-lookup.js";
+import { createQueue } from "../../src/queues/domain/queue.js";
+import { queuesMigration } from "../../src/queues/infrastructure/queues-migration.js";
+import { PostgresQueueRepository } from "../../src/queues/infrastructure/postgres-queue-repository.js";
+import { SchedulerCoordinator } from "../../src/scheduling/application/scheduler-coordinator.js";
+import {
+  SCHEDULED_JOBS_DUE_INDEX,
+  scheduledJobsDueIndexMigration,
+} from "../../src/scheduling/infrastructure/scheduled-jobs-due-index-migration.js";
+import { createDatabase } from "../../src/shared/database/factory.js";
+import { migrate } from "../../src/shared/database/migrate.js";
+import type { Database } from "../../src/shared/database/types.js";
+import { EVENTS_OUTBOX_TABLE, eventsOutboxMigration } from "../../src/shared/outbox/infrastructure/events-outbox-migration.js";
+import { PostgresOutboxRepository } from "../../src/shared/outbox/infrastructure/postgres-outbox-repository.js";
+import { PostgresOutboxService } from "../../src/shared/outbox/infrastructure/postgres-outbox-service.js";
+
+const TEST_TIMEOUT = 120_000;
+const NOW = new Date("2030-01-01T12:00:00.000Z");
+const LATER = new Date("2030-01-01T14:00:00.000Z");
+const describeDocker = isDockerAvailable() ? describe : describe.skip;
+
+describeDocker("SchedulerCoordinator", () => {
+  let database: Database | undefined;
+  let postgres: Awaited<ReturnType<typeof createTestPostgres>> | undefined;
+  let jobRepository: PostgresJobRepository;
+  let executionRepository: PostgresExecutionRepository;
+  let jobEventRepository: PostgresJobEventRepository;
+  let outboxRepository: PostgresOutboxRepository;
+  let outboxService: PostgresOutboxService;
+  let queueLookup: ReturnType<typeof createQueueLookup>;
+
+  beforeAll(async () => {
+    postgres = await createTestPostgres();
+    database = createDatabase({ connectionString: postgres.connectionString });
+    await migrate(database, [
+      projectsMigration,
+      queuesMigration,
+      jobsMigration,
+      scheduledJobsDueIndexMigration,
+      jobRetryLifecycleMigration,
+      executionsMigration,
+      executionStartedAtMigration,
+      executionCompletionMigration,
+      executionFailureMigration,
+      executionReliabilityMigration,
+      executionAttemptsMigration,
+      eventsOutboxMigration,
+      jobEventsMigration,
+    ]);
+    const projectRepository = new PostgresProjectRepository(database);
+    const queueRepository = new PostgresQueueRepository(database);
+    jobRepository = new PostgresJobRepository(database);
+    executionRepository = new PostgresExecutionRepository(database);
+    jobEventRepository = new PostgresJobEventRepository(database);
+    outboxRepository = new PostgresOutboxRepository(database);
+    outboxService = new PostgresOutboxService(database);
+    queueLookup = createQueueLookup(queueRepository);
+
+    const project = createProject({ slug: "scheduled-jobs" });
+    const queue = createQueue({
+      projectId: project.id,
+      name: "default",
+      concurrency: 1,
+      maxAttempts: 3,
+      timeoutMs: 1_000,
+      retryPolicy: { strategy: "fixed", baseDelayMs: 0 },
+      enabled: true,
+    });
+    await projectRepository.create(project);
+    await queueRepository.create(queue);
+
+    const createScheduledJob = (scheduledAt: Date): Job => ({
+      ...createJob({ projectId: project.id, queueId: queue.id, type: "demo.echo", payload: { ok: true }, scheduledAt }),
+      status: JobStatus.SCHEDULED,
+    });
+    await jobRepository.create(createScheduledJob(new Date(NOW.getTime() - 60_000)));
+    await jobRepository.create(createScheduledJob(new Date(NOW.getTime() + 60 * 60_000)));
+  }, TEST_TIMEOUT);
+
+  afterAll(async () => {
+    await database?.end();
+    await postgres?.stop();
+  }, TEST_TIMEOUT);
+
+  const createCoordinator = (): SchedulerCoordinator => new SchedulerCoordinator({
+    jobRepository,
+    queueLookup,
+    executionRepository,
+    jobEventRepository,
+    outboxRepository,
+    outboxService,
+  });
+
+  it("indexes globally due scheduled jobs", async () => {
+    if (!database) {
+      throw new Error("Scheduler database was not initialized");
+    }
+
+    const { rows } = await database.query<{ indexdef: string; indexname: string }>(
+      "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = current_schema() AND indexname = $1",
+      [SCHEDULED_JOBS_DUE_INDEX],
+    );
+
+    expect(rows).toEqual([{
+      indexname: SCHEDULED_JOBS_DUE_INDEX,
+      indexdef: expect.stringContaining("(scheduled_at, id) WHERE (status = 'scheduled'::text)"),
+    }]);
+
+    const client = await database.connect();
+
+    try {
+      await client.query("SET enable_seqscan = off");
+      const plan = await client.query<{ "QUERY PLAN": string }>(
+        `EXPLAIN (COSTS OFF)
+        SELECT id, project_id, queue_id, type, payload, options, status, scheduled_at, next_attempt_at, created_at
+        FROM jobs_jobs
+        WHERE status = 'scheduled' AND scheduled_at <= $1
+        ORDER BY scheduled_at, id
+        FOR UPDATE SKIP LOCKED
+        LIMIT 1`,
+        [NOW],
+      );
+
+      expect(plan.rows.map((row) => row["QUERY PLAN"]).join("\n"))
+        .toContain(`Index Scan using ${SCHEDULED_JOBS_DUE_INDEX}`);
+    } finally {
+      await client.query("RESET enable_seqscan");
+      client.release();
+    }
+  });
+
+  it("dispatches each persisted due job exactly once across concurrent and restarted coordinators", async () => {
+    if (!database) {
+      throw new Error("Scheduler database was not initialized");
+    }
+
+    const processed = await Promise.all([
+      createCoordinator().runOnce(NOW),
+      createCoordinator().runOnce(NOW),
+    ]);
+
+    expect(processed.reduce((total, count) => total + count, 0)).toBe(1);
+
+    const firstRun = await database.query<{ id: string; project_id: string; status: string }>(
+      "SELECT id, project_id, status FROM jobs_jobs ORDER BY scheduled_at",
+    );
+    expect(firstRun.rows.map(({ status }) => status)).toEqual([JobStatus.QUEUED, JobStatus.SCHEDULED]);
+    await expect(executionRepository.listByJob(firstRun.rows[0]!.id)).resolves.toHaveLength(1);
+    await expect(jobEventRepository.listByJob(firstRun.rows[0]!.project_id, firstRun.rows[0]!.id)).resolves.toMatchObject([
+      { type: JobEventType.JOB_QUEUED },
+    ]);
+    const firstOutbox = await database.query<{ count: string }>(
+      `SELECT count(*) FROM ${EVENTS_OUTBOX_TABLE}`,
+    );
+    expect(firstOutbox.rows[0]!.count).toBe("1");
+
+    await expect(createCoordinator().runOnce(LATER)).resolves.toBe(1);
+
+    const secondRun = await database.query<{ id: string; status: string }>(
+      "SELECT id, status FROM jobs_jobs ORDER BY scheduled_at",
+    );
+    expect(secondRun.rows.map(({ status }) => status)).toEqual([JobStatus.QUEUED, JobStatus.QUEUED]);
+    await expect(executionRepository.listByJob(secondRun.rows[1]!.id)).resolves.toHaveLength(1);
+    const secondOutbox = await database.query<{ count: string }>(
+      `SELECT count(*) FROM ${EVENTS_OUTBOX_TABLE}`,
+    );
+    expect(secondOutbox.rows[0]!.count).toBe("2");
+  }, TEST_TIMEOUT);
+});

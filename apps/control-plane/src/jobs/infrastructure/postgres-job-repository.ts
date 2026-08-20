@@ -151,6 +151,20 @@ export class PostgresJobRepository implements JobRepository {
     return rows[0] ? toJob(rows[0]) : undefined;
   }
 
+  async claimDueScheduled(now: string, database: DatabaseSession): Promise<Job | undefined> {
+    const { rows } = await database.query<JobRow>(
+      `SELECT id, project_id, queue_id, type, payload, options, status, scheduled_at, next_attempt_at, created_at
+      FROM ${JOBS_TABLE}
+      WHERE status = 'scheduled' AND scheduled_at <= $1
+      ORDER BY scheduled_at, id
+      FOR UPDATE SKIP LOCKED
+      LIMIT 1`,
+      [now],
+    );
+
+    return rows[0] ? toJob(rows[0]) : undefined;
+  }
+
   private async findIdempotentJob(
     database: Database | PoolClient,
     idempotency: IdempotencyRecord,

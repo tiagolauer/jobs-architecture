@@ -19,6 +19,7 @@ import { queuesMigration } from "../src/queues/infrastructure/queues-migration.j
 import { createDatabase } from "../src/shared/database/factory.js";
 import { migrate } from "../src/shared/database/migrate.js";
 import type { Database } from "../src/shared/database/types.js";
+import { scheduledJobsDueIndexMigration } from "../src/scheduling/infrastructure/scheduled-jobs-due-index-migration.js";
 
 const TEST_TIMEOUT = 120_000;
 
@@ -32,7 +33,7 @@ describe("PostgresExecutionRepository", () => {
   beforeAll(async () => {
     postgres = await createTestPostgres();
     database = createDatabase({ connectionString: postgres.connectionString });
-    await migrate(database, [projectsMigration, queuesMigration, jobsMigration, executionsMigration, executionStartedAtMigration, executionCompletionMigration, executionFailureMigration, executionReliabilityMigration]);
+    await migrate(database, [projectsMigration, queuesMigration, jobsMigration, scheduledJobsDueIndexMigration, executionsMigration, executionStartedAtMigration, executionCompletionMigration, executionFailureMigration, executionReliabilityMigration]);
     projectRepository = new PostgresProjectRepository(database);
     queueRepository = new PostgresQueueRepository(database);
     executionRepository = new PostgresExecutionRepository(database);

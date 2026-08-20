@@ -21,6 +21,7 @@ import { PostgresProjectRepository } from "../../src/projects/infrastructure/pos
 import { createQueue } from "../../src/queues/domain/queue.js";
 import { queuesMigration } from "../../src/queues/infrastructure/queues-migration.js";
 import { PostgresQueueRepository } from "../../src/queues/infrastructure/postgres-queue-repository.js";
+import { scheduledJobsDueIndexMigration } from "../../src/scheduling/infrastructure/scheduled-jobs-due-index-migration.js";
 import { createDatabase } from "../../src/shared/database/factory.js";
 import { migrate } from "../../src/shared/database/migrate.js";
 import type { Database } from "../../src/shared/database/types.js";
@@ -55,6 +56,7 @@ describeDocker("transactional dispatch", () => {
       projectsMigration,
       queuesMigration,
       jobsMigration,
+      scheduledJobsDueIndexMigration,
       jobRetryLifecycleMigration,
       executionsMigration,
       executionStartedAtMigration,

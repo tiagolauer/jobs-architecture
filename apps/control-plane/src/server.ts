@@ -6,6 +6,7 @@ import { projectsMigration } from "./projects/infrastructure/projects-migration.
 import { PostgresQueueRepository } from "./queues/infrastructure/postgres-queue-repository.js";
 import { queuesMigration } from "./queues/infrastructure/queues-migration.js";
 import { jobsMigration } from "./jobs/infrastructure/jobs-migration.js";
+import { scheduledJobsDueIndexMigration } from "./scheduling/infrastructure/scheduled-jobs-due-index-migration.js";
 import { PostgresJobRepository } from "./jobs/infrastructure/postgres-job-repository.js";
 import { createExecutionCoordinator } from "./executions/application/execution-coordinator.js";
 import { idempotencyMigration } from "./jobs/infrastructure/idempotency-migration.js";
@@ -66,6 +67,7 @@ await migrate(database, [
   projectsMigration,
   queuesMigration,
   jobsMigration,
+  scheduledJobsDueIndexMigration,
   idempotencyMigration,
   executionsMigration,
   executionStartedAtMigration,

@@ -66,6 +66,7 @@ import { OutboxPublisher } from "../../apps/control-plane/src/shared/outbox/appl
 import { EVENTS_OUTBOX_TABLE, eventsOutboxMigration } from "../../apps/control-plane/src/shared/outbox/infrastructure/events-outbox-migration.js";
 import { PostgresOutboxRepository } from "../../apps/control-plane/src/shared/outbox/infrastructure/postgres-outbox-repository.js";
 import { PostgresOutboxService } from "../../apps/control-plane/src/shared/outbox/infrastructure/postgres-outbox-service.js";
+import { scheduledJobsDueIndexMigration } from "../../apps/control-plane/src/scheduling/infrastructure/scheduled-jobs-due-index-migration.js";
 import { handleWorkerHeartbeat } from "../../apps/control-plane/src/workers/application/handle-worker-heartbeat.js";
 import { handleWorkerRegistered } from "../../apps/control-plane/src/workers/application/handle-worker-registered.js";
 import { workerHeartbeatMigration } from "../../apps/control-plane/src/workers/infrastructure/worker-heartbeat-migration.js";
@@ -82,6 +83,7 @@ const migrations = [
   projectsMigration,
   queuesMigration,
   jobsMigration,
+  scheduledJobsDueIndexMigration,
   idempotencyMigration,
   jobRetryLifecycleMigration,
   executionsMigration,

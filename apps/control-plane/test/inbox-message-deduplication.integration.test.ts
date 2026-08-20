@@ -26,6 +26,7 @@ import { projectsMigration } from "../src/projects/infrastructure/projects-migra
 import { createQueue } from "../src/queues/domain/queue.js";
 import { queuesMigration } from "../src/queues/infrastructure/queues-migration.js";
 import { PostgresQueueRepository } from "../src/queues/infrastructure/postgres-queue-repository.js";
+import { scheduledJobsDueIndexMigration } from "../src/scheduling/infrastructure/scheduled-jobs-due-index-migration.js";
 import { createQueueLookup } from "../src/queues/application/queue-lookup.js";
 import { createDatabase } from "../src/shared/database/factory.js";
 import { migrate } from "../src/shared/database/migrate.js";
@@ -64,6 +65,7 @@ describeDocker("inbox message deduplication", () => {
       projectsMigration,
       queuesMigration,
       jobsMigration,
+      scheduledJobsDueIndexMigration,
       jobRetryLifecycleMigration,
       executionsMigration,
       executionStartedAtMigration,

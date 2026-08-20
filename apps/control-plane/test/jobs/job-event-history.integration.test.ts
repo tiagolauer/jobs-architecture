@@ -30,6 +30,7 @@ import { createQueueLookup } from "../../src/queues/application/queue-lookup.js"
 import { createQueue, type Queue } from "../../src/queues/domain/queue.js";
 import { queuesMigration } from "../../src/queues/infrastructure/queues-migration.js";
 import { PostgresQueueRepository } from "../../src/queues/infrastructure/postgres-queue-repository.js";
+import { scheduledJobsDueIndexMigration } from "../../src/scheduling/infrastructure/scheduled-jobs-due-index-migration.js";
 import { createDatabase } from "../../src/shared/database/factory.js";
 import { migrate } from "../../src/shared/database/migrate.js";
 import type { Database } from "../../src/shared/database/types.js";
@@ -67,6 +68,7 @@ describeDocker("job reliability event history", () => {
       projectsMigration,
       queuesMigration,
       jobsMigration,
+      scheduledJobsDueIndexMigration,
       jobRetryLifecycleMigration,
       executionsMigration,
       executionStartedAtMigration,

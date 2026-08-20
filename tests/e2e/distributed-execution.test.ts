@@ -47,6 +47,7 @@ import { OutboxPublisher } from "../../apps/control-plane/src/shared/outbox/appl
 import { eventsOutboxMigration } from "../../apps/control-plane/src/shared/outbox/infrastructure/events-outbox-migration.js";
 import { PostgresOutboxRepository } from "../../apps/control-plane/src/shared/outbox/infrastructure/postgres-outbox-repository.js";
 import { PostgresOutboxService } from "../../apps/control-plane/src/shared/outbox/infrastructure/postgres-outbox-service.js";
+import { scheduledJobsDueIndexMigration } from "../../apps/control-plane/src/scheduling/infrastructure/scheduled-jobs-due-index-migration.js";
 import { handleWorkerRegistered } from "../../apps/control-plane/src/workers/application/handle-worker-registered.js";
 import { workersMigration } from "../../apps/control-plane/src/workers/infrastructure/workers-migration.js";
 import { workerHeartbeatMigration } from "../../apps/control-plane/src/workers/infrastructure/worker-heartbeat-migration.js";
@@ -196,6 +197,7 @@ describeDocker("Distributed execution E2E (requires Docker: PostgreSQL + RabbitM
       projectsMigration,
       queuesMigration,
       jobsMigration,
+      scheduledJobsDueIndexMigration,
       jobRetryLifecycleMigration,
       idempotencyMigration,
       executionsMigration,
