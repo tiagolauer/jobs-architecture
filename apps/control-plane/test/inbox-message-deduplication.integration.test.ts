@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { ExecutionFailed, ExecutionSucceeded, WorkerRegistered } from "@jobs-architecture/protocol";
+import type { ExecutionFailed, ExecutionStarted, ExecutionSucceeded, WorkerRegistered } from "@jobs-architecture/protocol";
 import { createTestPostgres, isDockerAvailable } from "@jobs-architecture/testing";
 import { handleExecutionFailed } from "../src/executions/application/handle-execution-failed.js";
+import { handleExecutionStarted } from "../src/executions/application/handle-execution-started.js";
 import { handleExecutionSucceeded } from "../src/executions/application/handle-execution-succeeded.js";
 import { createExecution } from "../src/executions/domain/execution.js";
 import { EXECUTION_ALREADY_TERMINAL } from "../src/executions/domain/errors.js";
@@ -13,6 +14,7 @@ import { executionStartedAtMigration } from "../src/executions/infrastructure/ex
 import { executionsMigration } from "../src/executions/infrastructure/executions-migration.js";
 import { PostgresExecutionRepository } from "../src/executions/infrastructure/postgres-execution-repository.js";
 import { createJob } from "../src/jobs/domain/job.js";
+import { cancelJob } from "../src/jobs/application/cancel-job.js";
 import { JobStatus } from "../src/jobs/domain/job-status.js";
 import { jobRetryLifecycleMigration } from "../src/jobs/infrastructure/job-retry-lifecycle-migration.js";
 import { jobCancellationMigration } from "../src/jobs/infrastructure/job-cancellation-migration.js";
@@ -35,6 +37,9 @@ import { migrate } from "../src/shared/database/migrate.js";
 import type { Database } from "../src/shared/database/types.js";
 import { messagingInboxMigration } from "../src/shared/inbox/messaging-inbox-migration.js";
 import { processInboxMessage } from "../src/shared/inbox/process-inbox-message.js";
+import { eventsOutboxMigration } from "../src/shared/outbox/infrastructure/events-outbox-migration.js";
+import { PostgresOutboxRepository } from "../src/shared/outbox/infrastructure/postgres-outbox-repository.js";
+import { PostgresOutboxService } from "../src/shared/outbox/infrastructure/postgres-outbox-service.js";
 import { handleWorkerRegistered } from "../src/workers/application/handle-worker-registered.js";
 import { PostgresWorkerRepository } from "../src/workers/infrastructure/postgres-worker-repository.js";
 import { workersMigration } from "../src/workers/infrastructure/workers-migration.js";
@@ -76,6 +81,7 @@ describeDocker("inbox message deduplication", () => {
       executionCompletionMigration,
       executionFailureMigration,
       executionReliabilityMigration,
+      eventsOutboxMigration,
       workersMigration,
       workerHeartbeatMigration,
       messagingInboxMigration,
@@ -443,6 +449,78 @@ describeDocker("inbox message deduplication", () => {
     },
     TEST_TIMEOUT,
   );
+
+  it("processes a duplicate start after cancellation without restoring the job", async () => {
+    if (!database || !projectRepository || !queueRepository || !jobRepository || !executionRepository || !jobEventRepository) {
+      throw new Error("Cancelling start dependencies were not initialized");
+    }
+
+    const project = createProject({ slug: "cancelling-start-inbox" });
+    const queue = createQueue({
+      projectId: project.id,
+      name: "cancelling-start",
+      concurrency: 1,
+      maxAttempts: 1,
+      timeoutMs: 1_000,
+      retryPolicy: { strategy: "fixed", baseDelayMs: 0 },
+      enabled: true,
+    });
+    const job = {
+      ...createJob({ projectId: project.id, queueId: queue.id, payload: {} }),
+      status: JobStatus.QUEUED,
+    } as const;
+    const execution = {
+      ...createExecution({ jobId: job.id }),
+      status: ExecutionStatus.DISPATCHED,
+    } as const;
+    const startedAt = "2026-08-20T12:00:00.000Z";
+    const firstMessage: ExecutionStarted = {
+      messageId: "msg_cancelling_start_first",
+      messageType: "execution.started",
+      version: 1,
+      occurredAt: startedAt,
+      correlationId: job.id,
+      payload: { executionId: execution.id, jobId: job.id, workerId: "wrk_cancelling_start", startedAt },
+    };
+    const secondMessage: ExecutionStarted = {
+      ...firstMessage,
+      messageId: "msg_cancelling_start_second",
+    };
+    const deliver = (message: ExecutionStarted, now: Date) => processInboxMessage({
+      database,
+      messageId: message.messageId,
+      messageType: message.messageType,
+      handler: (transaction) => handleExecutionStarted({
+        executionRepository,
+        jobRepository,
+        jobEventRepository,
+        message,
+        database: transaction,
+        now: () => now,
+      }),
+    });
+
+    await projectRepository.create(project);
+    await queueRepository.create(queue);
+    await jobRepository.create(job);
+    await executionRepository.create(execution);
+
+    await expect(deliver(firstMessage, new Date(startedAt))).resolves.toBe(true);
+    const startedExecution = await executionRepository.findById(execution.id);
+    await expect(cancelJob({
+      projectLookup: createProjectLookup(projectRepository),
+      jobRepository,
+      executionRepository,
+      outboxRepository: new PostgresOutboxRepository(database),
+      outboxService: new PostgresOutboxService(database),
+      projectId: project.id,
+      jobId: job.id,
+    })).resolves.toMatchObject({ ok: true, job: { status: JobStatus.CANCELLING } });
+
+    await expect(deliver(secondMessage, new Date("2026-08-20T13:00:00.000Z"))).resolves.toBe(true);
+    await expect(jobRepository.findByJobId(job.id)).resolves.toMatchObject({ status: JobStatus.CANCELLING });
+    await expect(executionRepository.findById(execution.id)).resolves.toEqual(startedExecution);
+  }, TEST_TIMEOUT);
 
   it("processes and deduplicates success after cancellation without retry loops", async () => {
     if (!database || !projectRepository || !queueRepository || !jobRepository || !executionRepository || !jobEventRepository) {

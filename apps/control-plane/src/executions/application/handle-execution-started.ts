@@ -49,6 +49,17 @@ export const handleExecutionStarted = async ({
     throw new Error(`Job not found: ${execution.jobId}`);
   }
 
+  if (execution.status === ExecutionStatus.RUNNING && execution.workerId !== message.payload.workerId) {
+    throw new Error(`Execution worker mismatch: ${execution.id}`);
+  }
+
+  if (
+    execution.status === ExecutionStatus.RUNNING
+    && (job.status === JobStatus.RUNNING || job.status === JobStatus.CANCELLING)
+  ) {
+    return;
+  }
+
   if (execution.status !== ExecutionStatus.RUNNING) {
     await executionRepository.save({
       ...execution,
