@@ -31,7 +31,6 @@ import { buildApp } from "../../apps/control-plane/src/app.js";
 import { createExecutionCoordinator } from "../../apps/control-plane/src/executions/application/execution-coordinator.js";
 import { handleExecutionFailed } from "../../apps/control-plane/src/executions/application/handle-execution-failed.js";
 import { handleExecutionCancelled } from "../../apps/control-plane/src/executions/application/handle-execution-cancelled.js";
-import { classifyExecutionMessageError } from "../../apps/control-plane/src/executions/application/execution-message-error-policy.js";
 import { handleExecutionStarted } from "../../apps/control-plane/src/executions/application/handle-execution-started.js";
 import { handleExecutionSucceeded } from "../../apps/control-plane/src/executions/application/handle-execution-succeeded.js";
 import { LeaseReaper } from "../../apps/control-plane/src/executions/application/lease-reaper.js";
@@ -48,6 +47,8 @@ import { executionsMigration } from "../../apps/control-plane/src/executions/inf
 import { PostgresExecutionRepository } from "../../apps/control-plane/src/executions/infrastructure/postgres-execution-repository.js";
 import type { Job } from "../../apps/control-plane/src/jobs/domain/job.js";
 import { jobEventsMigration } from "../../apps/control-plane/src/jobs/infrastructure/job-events-migration.js";
+import { jobEventTerminalConflictMigration } from "../../apps/control-plane/src/jobs/infrastructure/job-event-terminal-conflict-migration.js";
+import { jobEventTerminalConflictValidationMigration } from "../../apps/control-plane/src/jobs/infrastructure/job-event-terminal-conflict-validation-migration.js";
 import { PostgresJobEventRepository } from "../../apps/control-plane/src/jobs/infrastructure/postgres-job-event-repository.js";
 import { idempotencyMigration } from "../../apps/control-plane/src/jobs/infrastructure/idempotency-migration.js";
 import { jobRetryLifecycleMigration } from "../../apps/control-plane/src/jobs/infrastructure/job-retry-lifecycle-migration.js";
@@ -109,6 +110,8 @@ const migrations = [
   eventsOutboxMigration,
   messagingInboxMigration,
   jobEventsMigration,
+  jobEventTerminalConflictMigration,
+  jobEventTerminalConflictValidationMigration,
 ] as const;
 
 export type ControlPlaneOptions = Readonly<{
@@ -254,7 +257,6 @@ const startControlPlane = async (
       queueName: "control-plane.execution-succeeded",
       routingKey: "project.*.execution.succeeded",
       parsePayload: (payload) => executionSucceededPayloadSchema.parse(payload),
-      classifyError: classifyExecutionMessageError,
       onMessage: async (message, acknowledgement) => {
         const parsed = executionSucceededSchema.parse(message);
         await processInboxMessage({
@@ -276,7 +278,6 @@ const startControlPlane = async (
       queueName: "control-plane.execution-failed",
       routingKey: "project.*.execution.failed",
       parsePayload: (payload) => executionFailedPayloadSchema.parse(payload),
-      classifyError: classifyExecutionMessageError,
       onMessage: async (message, acknowledgement) => {
         const parsed = executionFailedSchema.parse(message);
         await processInboxMessage({
@@ -299,7 +300,6 @@ const startControlPlane = async (
       queueName: "control-plane.execution-cancelled",
       routingKey: "project.*.execution.cancelled",
       parsePayload: (payload) => executionCancelledPayloadSchema.parse(payload),
-      classifyError: classifyExecutionMessageError,
       onMessage: async (message, acknowledgement) => {
         const parsed = executionCancelledSchema.parse(message);
         await processInboxMessage({
@@ -309,6 +309,7 @@ const startControlPlane = async (
           handler: (transaction) => handleExecutionCancelled({
             executionRepository,
             jobRepository,
+            jobEventRepository,
             message: parsed,
             database: transaction,
           }),

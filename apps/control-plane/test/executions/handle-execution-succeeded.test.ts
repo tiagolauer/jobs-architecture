@@ -6,10 +6,10 @@ import type { ExecutionRepository } from "../../src/executions/application/execu
 import type { Execution } from "../../src/executions/domain/execution.js";
 import { createExecution } from "../../src/executions/domain/execution.js";
 import { ExecutionStatus } from "../../src/executions/domain/execution-status.js";
-import { EXECUTION_ALREADY_TERMINAL } from "../../src/executions/domain/errors.js";
 import type { JobRepository } from "../../src/jobs/application/job-repository.js";
 import type { Job } from "../../src/jobs/domain/job.js";
 import { createJob } from "../../src/jobs/domain/job.js";
+import { JobEventType } from "../../src/jobs/domain/job-event.js";
 import { JobStatus } from "../../src/jobs/domain/job-status.js";
 import type { QueueLookup } from "../../src/queues/application/queue-lookup.js";
 import { InMemoryJobEventRepository } from "../support/in-memory-job-event-repository.js";
@@ -154,7 +154,7 @@ describe("handleExecutionSucceeded", () => {
     expect(jobEventRepository.events).toHaveLength(1);
   });
 
-  it("rejects a different result after success without changing terminal state", async () => {
+  it("records a different result after success as a terminal conflict", async () => {
     const executionRepository = new InMemoryExecutionRepository();
     const jobRepository = new InMemoryJobRepository();
     const jobEventRepository = new InMemoryJobEventRepository();
@@ -168,24 +168,33 @@ describe("handleExecutionSucceeded", () => {
     const persistedExecution = executionRepository.executions.get(execution.id);
     const persistedJob = jobRepository.jobs.get(job.id);
 
+    const conflict = {
+      ...message,
+      messageId: "msg_003",
+      payload: { ...message.payload, result: { delivered: false } },
+    };
     await expect(handleExecutionSucceeded({
       executionRepository,
       jobRepository,
       jobEventRepository,
-      message: {
-        ...message,
-        messageId: "msg_003",
-        payload: { ...message.payload, result: { delivered: false } },
-      },
-    })).rejects.toMatchObject({ code: EXECUTION_ALREADY_TERMINAL });
+      message: conflict,
+    })).resolves.toBeUndefined();
 
     expect(executionRepository.executions.get(execution.id)).toEqual(persistedExecution);
     expect(jobRepository.jobs.get(job.id)).toEqual(persistedJob);
     expect(executionRepository.saveCount).toBe(1);
     expect(jobRepository.saveCount).toBe(1);
+    expect(jobEventRepository.events).toContainEqual(expect.objectContaining({
+      type: JobEventType.EXECUTION_TERMINAL_CONFLICT,
+      metadata: {
+        currentStatus: ExecutionStatus.SUCCEEDED,
+        requestedStatus: ExecutionStatus.SUCCEEDED,
+        messageId: conflict.messageId,
+      },
+    }));
   });
 
-  it("rejects failure after success without changing terminal state", async () => {
+  it("records failure after success as a terminal conflict", async () => {
     const executionRepository = new InMemoryExecutionRepository();
     const jobRepository = new InMemoryJobRepository();
     const jobEventRepository = new InMemoryJobEventRepository();
@@ -217,12 +226,20 @@ describe("handleExecutionSucceeded", () => {
       jobEventRepository,
       queueLookup,
       message: failure,
-    })).rejects.toMatchObject({ code: EXECUTION_ALREADY_TERMINAL });
+    })).resolves.toBeUndefined();
 
     expect(executionRepository.executions.get(execution.id)).toEqual(persistedExecution);
     expect(jobRepository.jobs.get(job.id)).toEqual(persistedJob);
     expect(executionRepository.saveCount).toBe(1);
     expect(jobRepository.saveCount).toBe(1);
+    expect(jobEventRepository.events).toContainEqual(expect.objectContaining({
+      type: JobEventType.EXECUTION_TERMINAL_CONFLICT,
+      metadata: {
+        currentStatus: ExecutionStatus.SUCCEEDED,
+        requestedStatus: ExecutionStatus.FAILED,
+        messageId: failure.messageId,
+      },
+    }));
   });
 
   it("treats an abandoned execution as terminal", async () => {
@@ -234,16 +251,25 @@ describe("handleExecutionSucceeded", () => {
     executionRepository.executions.set(execution.id, execution);
     jobRepository.jobs.set(job.id, job);
 
+    const message = createSucceededMessage(execution.id, job.id);
     await expect(handleExecutionSucceeded({
       executionRepository,
       jobRepository,
       jobEventRepository,
-      message: createSucceededMessage(execution.id, job.id),
-    })).rejects.toMatchObject({ code: EXECUTION_ALREADY_TERMINAL });
+      message,
+    })).resolves.toBeUndefined();
 
     expect(executionRepository.executions.get(execution.id)).toEqual(execution);
     expect(jobRepository.jobs.get(job.id)).toEqual(job);
     expect(executionRepository.saveCount).toBe(0);
     expect(jobRepository.saveCount).toBe(0);
+    expect(jobEventRepository.events).toContainEqual(expect.objectContaining({
+      type: JobEventType.EXECUTION_TERMINAL_CONFLICT,
+      metadata: {
+        currentStatus: ExecutionStatus.ABANDONED,
+        requestedStatus: ExecutionStatus.SUCCEEDED,
+        messageId: message.messageId,
+      },
+    }));
   });
 });

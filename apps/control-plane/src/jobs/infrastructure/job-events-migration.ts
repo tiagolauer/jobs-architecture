@@ -5,6 +5,7 @@ import { JOBS_TABLE } from "./jobs-migration.js";
 
 export const JOB_EVENTS_TABLE = "job_events";
 export const JOB_EVENTS_PROJECT_JOB_OCCURRED_INDEX = "job_events_project_job_occurred_idx";
+export const JOB_EVENTS_TYPE_CHECK_CONSTRAINT = "job_events_type_check";
 
 export const jobEventsMigration: Migration = {
   name: "012_job_events",
@@ -15,7 +16,7 @@ export const jobEventsMigration: Migration = {
         project_id text NOT NULL REFERENCES ${PROJECTS_TABLE}(id),
         job_id text NOT NULL REFERENCES ${JOBS_TABLE}(id),
         execution_id text REFERENCES ${EXECUTIONS_TABLE}(id),
-        type text NOT NULL CHECK (type IN (
+        type text NOT NULL CONSTRAINT ${JOB_EVENTS_TYPE_CHECK_CONSTRAINT} CHECK (type IN (
           'JOB_QUEUED',
           'EXECUTION_STARTED',
           'EXECUTION_FAILED',

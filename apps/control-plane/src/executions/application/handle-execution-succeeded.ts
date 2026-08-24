@@ -8,7 +8,7 @@ import { transitionExecution } from "../domain/execution-state-machine.js";
 import { ExecutionStatus } from "../domain/execution-status.js";
 import type { ExecutionRepository } from "./execution-repository.js";
 import type { DatabaseSession } from "../../shared/database/types.js";
-import { isDuplicateTerminalExecutionEvent } from "../domain/terminal-execution-event.js";
+import { classifyTerminalExecutionEvent } from "../domain/terminal-execution-event.js";
 
 export type HandleExecutionSucceededInput = Readonly<{
   executionRepository: ExecutionRepository;
@@ -35,12 +35,14 @@ export const handleExecutionSucceeded = async ({
     throw new Error(`Execution not found: ${message.payload.executionId}`);
   }
 
-  if (isDuplicateTerminalExecutionEvent({
+  const disposition = classifyTerminalExecutionEvent({
     execution,
     requestedStatus: ExecutionStatus.SUCCEEDED,
     currentPayload: execution.result,
     incomingPayload: message.payload.result,
-  })) {
+  });
+
+  if (disposition === "duplicate") {
     return;
   }
 
@@ -48,6 +50,22 @@ export const handleExecutionSucceeded = async ({
 
   if (!job) {
     throw new Error(`Job not found: ${execution.jobId}`);
+  }
+
+  if (disposition === "conflict") {
+    await jobEventRepository.create(createJobEvent({
+      projectId: job.projectId,
+      jobId: job.id,
+      executionId: execution.id,
+      type: JobEventType.EXECUTION_TERMINAL_CONFLICT,
+      metadata: {
+        currentStatus: execution.status,
+        requestedStatus: ExecutionStatus.SUCCEEDED,
+        messageId: message.messageId,
+      },
+      occurredAt: message.occurredAt,
+    }), database);
+    return;
   }
 
   await executionRepository.save({

@@ -189,13 +189,13 @@ describe("RabbitMqMessageBus", () => {
     expect(handled).toEqual(["message-valid-after-invalid-1"]);
   }, TEST_TIMEOUT);
 
-  it("allows a classified handler conflict to be discarded", async () => {
+  it("allows a classified handler error to be discarded", async () => {
     if (!messageBus) {
       throw new Error("RabbitMQ message bus was not initialized");
     }
 
     const routingKey = executionRoutingKey("project-conflict", "queue-conflict");
-    const terminalConflict = new Error("EXECUTION_ALREADY_TERMINAL");
+    const discardableError = new Error("DISCARD_MESSAGE");
     let attempts = 0;
     let resolveDelivered: (() => void) | undefined;
     const delivered = new Promise<void>((resolve) => {
@@ -205,11 +205,11 @@ describe("RabbitMqMessageBus", () => {
       queueName: "rabbitmq-message-bus-conflict-test",
       routingKey,
       parsePayload: parseTestMessagePayload,
-      classifyError: (error) => error === terminalConflict ? "discard" : "requeue",
+      classifyError: (error) => error === discardableError ? "discard" : "requeue",
       onMessage: async () => {
         attempts += 1;
         resolveDelivered?.();
-        throw terminalConflict;
+        throw discardableError;
       },
     });
 

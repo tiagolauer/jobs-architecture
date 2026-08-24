@@ -1,6 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Execution } from "./execution.js";
-import { ExecutionAlreadyTerminalError } from "./errors.js";
 import { ExecutionStatus, type ExecutionStatus as ExecutionStatusValue } from "./execution-status.js";
 
 const TERMINAL_EXECUTION_STATUSES = new Set<ExecutionStatusValue>([
@@ -17,19 +16,21 @@ type TerminalExecutionEventInput = Readonly<{
   incomingPayload: unknown;
 }>;
 
-export const isDuplicateTerminalExecutionEvent = ({
+type TerminalExecutionEventDisposition = "apply" | "duplicate" | "conflict";
+
+export const classifyTerminalExecutionEvent = ({
   execution,
   requestedStatus,
   currentPayload,
   incomingPayload,
-}: TerminalExecutionEventInput): boolean => {
+}: TerminalExecutionEventInput): TerminalExecutionEventDisposition => {
   if (!TERMINAL_EXECUTION_STATUSES.has(execution.status)) {
-    return false;
+    return "apply";
   }
 
   if (execution.status === requestedStatus && isDeepStrictEqual(currentPayload, incomingPayload)) {
-    return true;
+    return "duplicate";
   }
 
-  throw new ExecutionAlreadyTerminalError(execution.status, requestedStatus);
+  return "conflict";
 };

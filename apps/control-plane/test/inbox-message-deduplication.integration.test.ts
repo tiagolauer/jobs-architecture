@@ -6,7 +6,6 @@ import { handleExecutionCancelled } from "../src/executions/application/handle-e
 import { handleExecutionStarted } from "../src/executions/application/handle-execution-started.js";
 import { handleExecutionSucceeded } from "../src/executions/application/handle-execution-succeeded.js";
 import { createExecution } from "../src/executions/domain/execution.js";
-import { EXECUTION_ALREADY_TERMINAL } from "../src/executions/domain/errors.js";
 import { ExecutionStatus } from "../src/executions/domain/execution-status.js";
 import { executionCompletionMigration } from "../src/executions/infrastructure/execution-completion-migration.js";
 import { executionFailureMigration } from "../src/executions/infrastructure/execution-failure-migration.js";
@@ -18,6 +17,7 @@ import { executionsMigration } from "../src/executions/infrastructure/executions
 import { PostgresExecutionRepository } from "../src/executions/infrastructure/postgres-execution-repository.js";
 import { createJob } from "../src/jobs/domain/job.js";
 import { cancelJob } from "../src/jobs/application/cancel-job.js";
+import { JobEventType } from "../src/jobs/domain/job-event.js";
 import { JobStatus } from "../src/jobs/domain/job-status.js";
 import { jobRetryLifecycleMigration } from "../src/jobs/infrastructure/job-retry-lifecycle-migration.js";
 import { jobCancellationMigration } from "../src/jobs/infrastructure/job-cancellation-migration.js";
@@ -25,6 +25,8 @@ import { jobCancellationValidationMigration } from "../src/jobs/infrastructure/j
 import { jobsMigration } from "../src/jobs/infrastructure/jobs-migration.js";
 import { PostgresJobRepository } from "../src/jobs/infrastructure/postgres-job-repository.js";
 import { jobEventsMigration } from "../src/jobs/infrastructure/job-events-migration.js";
+import { jobEventTerminalConflictMigration } from "../src/jobs/infrastructure/job-event-terminal-conflict-migration.js";
+import { jobEventTerminalConflictValidationMigration } from "../src/jobs/infrastructure/job-event-terminal-conflict-validation-migration.js";
 import { PostgresJobEventRepository } from "../src/jobs/infrastructure/postgres-job-event-repository.js";
 import { createProjectLookup } from "../src/projects/application/project-lookup.js";
 import { createProject } from "../src/projects/domain/project.js";
@@ -91,6 +93,8 @@ describeDocker("inbox message deduplication", () => {
       workerHeartbeatMigration,
       messagingInboxMigration,
       jobEventsMigration,
+      jobEventTerminalConflictMigration,
+      jobEventTerminalConflictValidationMigration,
     ]);
     projectRepository = new PostgresProjectRepository(database);
     queueRepository = new PostgresQueueRepository(database);
@@ -437,20 +441,29 @@ describeDocker("inbox message deduplication", () => {
       ]);
       const persistedExecution = await executionRepository.findById(execution.id);
       const persistedJob = await jobRepository.findByJobId(job.id);
-      const conflicts = outcomes.filter(
-        (outcome) => outcome.status === "rejected"
-          && typeof outcome.reason === "object"
-          && outcome.reason !== null
-          && "code" in outcome.reason
-          && outcome.reason.code === EXECUTION_ALREADY_TERMINAL,
-      );
 
-      expect(outcomes.filter((outcome) => outcome.status === "fulfilled")).toHaveLength(1);
-      expect(conflicts).toHaveLength(1);
+      expect(outcomes).toEqual([
+        { status: "fulfilled", value: true },
+        { status: "fulfilled", value: true },
+      ]);
       expect([ExecutionStatus.SUCCEEDED, ExecutionStatus.FAILED]).toContain(persistedExecution?.status);
       expect(persistedJob?.status).toBe(
         persistedExecution?.status === ExecutionStatus.FAILED ? JobStatus.DEAD : JobStatus.SUCCEEDED,
       );
+      const events = await jobEventRepository.listByJob(project.id, job.id);
+      expect(events.filter(({ type }) => type === JobEventType.EXECUTION_TERMINAL_CONFLICT)).toEqual([
+        expect.objectContaining({
+          metadata: {
+            currentStatus: persistedExecution?.status,
+            requestedStatus: persistedExecution?.status === ExecutionStatus.FAILED
+              ? ExecutionStatus.SUCCEEDED
+              : ExecutionStatus.FAILED,
+            messageId: persistedExecution?.status === ExecutionStatus.FAILED
+              ? success.messageId
+              : failure.messageId,
+          },
+        }),
+      ]);
     },
     TEST_TIMEOUT,
   );
@@ -528,7 +541,7 @@ describeDocker("inbox message deduplication", () => {
   }, TEST_TIMEOUT);
 
   it("persists a cancelled execution once through the inbox", async () => {
-    if (!database || !projectRepository || !queueRepository || !jobRepository || !executionRepository) {
+    if (!database || !projectRepository || !queueRepository || !jobRepository || !executionRepository || !jobEventRepository) {
       throw new Error("Cancellation inbox dependencies were not initialized");
     }
 
@@ -572,6 +585,7 @@ describeDocker("inbox message deduplication", () => {
       handler: (transaction) => handleExecutionCancelled({
         executionRepository,
         jobRepository,
+        jobEventRepository,
         message,
         database: transaction,
       }),
@@ -584,6 +598,128 @@ describeDocker("inbox message deduplication", () => {
       finishedAt: message.payload.completedAt,
     });
     await expect(jobRepository.findByJobId(job.id)).resolves.toMatchObject({ status: JobStatus.CANCELLED });
+  }, TEST_TIMEOUT);
+
+  it.each([
+    {
+      first: "success",
+      expectedExecutionStatus: ExecutionStatus.SUCCEEDED,
+      expectedJobStatus: JobStatus.SUCCEEDED,
+      requestedStatus: ExecutionStatus.CANCELLED,
+    },
+    {
+      first: "cancellation",
+      expectedExecutionStatus: ExecutionStatus.CANCELLED,
+      expectedJobStatus: JobStatus.CANCELLED,
+      requestedStatus: ExecutionStatus.SUCCEEDED,
+    },
+  ] as const)("keeps the first terminal result when $first wins through the inbox", async ({
+    first,
+    expectedExecutionStatus,
+    expectedJobStatus,
+    requestedStatus,
+  }) => {
+    if (!database || !projectRepository || !queueRepository || !jobRepository || !executionRepository || !jobEventRepository) {
+      throw new Error("Terminal race inbox dependencies were not initialized");
+    }
+
+    const project = createProject({ slug: `terminal-race-${first}` });
+    const queue = createQueue({
+      projectId: project.id,
+      name: `terminal-race-${first}`,
+      concurrency: 1,
+      maxAttempts: 1,
+      timeoutMs: 1_000,
+      retryPolicy: { strategy: "fixed", baseDelayMs: 0 },
+      enabled: true,
+    });
+    const job = {
+      ...createJob({ projectId: project.id, queueId: queue.id, payload: {} }),
+      status: JobStatus.CANCELLING,
+    } as const;
+    const execution = {
+      ...createExecution({ jobId: job.id }),
+      status: ExecutionStatus.RUNNING,
+    } as const;
+    const success: ExecutionSucceeded = {
+      messageId: `msg_terminal_race_success_${first}`,
+      messageType: "execution.succeeded",
+      version: 1,
+      occurredAt: "2026-08-20T12:00:01.000Z",
+      correlationId: job.id,
+      payload: {
+        executionId: execution.id,
+        completedAt: "2026-08-20T12:00:01.000Z",
+        result: { delivered: true },
+      },
+    };
+    const cancellation: ExecutionCancelled = {
+      messageId: `msg_terminal_race_cancelled_${first}`,
+      messageType: "execution.cancelled",
+      version: 1,
+      occurredAt: "2026-08-20T12:00:02.000Z",
+      correlationId: job.id,
+      payload: {
+        executionId: execution.id,
+        completedAt: "2026-08-20T12:00:02.000Z",
+      },
+    };
+    const deliverSuccess = () => processInboxMessage({
+      database,
+      messageId: success.messageId,
+      messageType: success.messageType,
+      handler: (transaction) => handleExecutionSucceeded({
+        executionRepository,
+        jobRepository,
+        jobEventRepository,
+        message: success,
+        database: transaction,
+      }),
+    });
+    const deliverCancellation = () => processInboxMessage({
+      database,
+      messageId: cancellation.messageId,
+      messageType: cancellation.messageType,
+      handler: (transaction) => handleExecutionCancelled({
+        executionRepository,
+        jobRepository,
+        jobEventRepository,
+        message: cancellation,
+        database: transaction,
+      }),
+    });
+
+    await projectRepository.create(project);
+    await queueRepository.create(queue);
+    await jobRepository.create(job);
+    await executionRepository.create(execution);
+
+    const secondDelivery = first === "success" ? deliverCancellation : deliverSuccess;
+    await expect(first === "success" ? deliverSuccess() : deliverCancellation()).resolves.toBe(true);
+    await expect(secondDelivery()).resolves.toBe(true);
+    await expect(secondDelivery()).resolves.toBe(false);
+
+    await expect(executionRepository.findById(execution.id)).resolves.toMatchObject({
+      status: expectedExecutionStatus,
+    });
+    await expect(jobRepository.findByJobId(job.id)).resolves.toMatchObject({ status: expectedJobStatus });
+    const events = await jobEventRepository.listByJob(project.id, job.id);
+    expect(events).toContainEqual(expect.objectContaining({
+      type: JobEventType.EXECUTION_TERMINAL_CONFLICT,
+      metadata: {
+        currentStatus: expectedExecutionStatus,
+        requestedStatus,
+        messageId: first === "success" ? cancellation.messageId : success.messageId,
+      },
+    }));
+    const { rows } = await database.query<Readonly<{ message_id: string; processed_at: Date | null }>>(
+      `SELECT message_id, processed_at FROM messaging_inbox
+      WHERE message_id = ANY($1::text[])
+      ORDER BY message_id`,
+      [[success.messageId, cancellation.messageId]],
+    );
+    expect(rows).toHaveLength(2);
+    expect(rows.every((row) => row.processed_at !== null)).toBe(true);
   }, TEST_TIMEOUT);
 
   it("processes and deduplicates success after cancellation without retry loops", async () => {

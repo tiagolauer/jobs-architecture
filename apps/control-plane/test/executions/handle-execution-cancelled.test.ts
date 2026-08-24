@@ -4,10 +4,10 @@ import { handleExecutionCancelled } from "../../src/executions/application/handl
 import { handleExecutionSucceeded } from "../../src/executions/application/handle-execution-succeeded.js";
 import type { ExecutionRepository } from "../../src/executions/application/execution-repository.js";
 import { createExecution, type Execution } from "../../src/executions/domain/execution.js";
-import { EXECUTION_ALREADY_TERMINAL } from "../../src/executions/domain/errors.js";
 import { ExecutionStatus } from "../../src/executions/domain/execution-status.js";
 import type { JobRepository } from "../../src/jobs/application/job-repository.js";
 import { createJob, type Job } from "../../src/jobs/domain/job.js";
+import { JobEventType } from "../../src/jobs/domain/job-event.js";
 import { JobStatus } from "../../src/jobs/domain/job-status.js";
 import { InMemoryJobEventRepository } from "../support/in-memory-job-event-repository.js";
 
@@ -79,6 +79,7 @@ const createCancelledMessage = (executionId: string, jobId: string): ExecutionCa
 const setup = () => {
   const executionRepository = new InMemoryExecutionRepository();
   const jobRepository = new InMemoryJobRepository();
+  const jobEventRepository = new InMemoryJobEventRepository();
   const job = {
     ...createJob({ projectId: "prj_cancelled", queueId: "que_cancelled", payload: {} }),
     status: JobStatus.CANCELLING,
@@ -90,16 +91,17 @@ const setup = () => {
   } as const;
   executionRepository.executions.set(execution.id, execution);
   jobRepository.jobs.set(job.id, job);
-  return { executionRepository, jobRepository, job, execution };
+  return { executionRepository, jobRepository, jobEventRepository, job, execution };
 };
 
 describe("handleExecutionCancelled", () => {
   it("persists the cancelled execution and job", async () => {
-    const { executionRepository, jobRepository, job, execution } = setup();
+    const { executionRepository, jobRepository, jobEventRepository, job, execution } = setup();
 
     await handleExecutionCancelled({
       executionRepository,
       jobRepository,
+      jobEventRepository,
       message: createCancelledMessage(execution.id, job.id),
     });
 
@@ -112,26 +114,28 @@ describe("handleExecutionCancelled", () => {
   });
 
   it("ignores a semantically duplicate cancellation", async () => {
-    const { executionRepository, jobRepository, job, execution } = setup();
+    const { executionRepository, jobRepository, jobEventRepository, job, execution } = setup();
     const message = createCancelledMessage(execution.id, job.id);
 
-    await handleExecutionCancelled({ executionRepository, jobRepository, message });
+    await handleExecutionCancelled({ executionRepository, jobRepository, jobEventRepository, message });
     await handleExecutionCancelled({
       executionRepository,
       jobRepository,
+      jobEventRepository,
       message: { ...message, messageId: "msg_cancelled_002" },
     });
 
     expect(executionRepository.saveCount).toBe(1);
     expect(jobRepository.saveCount).toBe(1);
+    expect(jobEventRepository.events).toHaveLength(0);
   });
 
-  it("rejects success after cancellation without changing terminal state", async () => {
-    const { executionRepository, jobRepository, job, execution } = setup();
-    const jobEventRepository = new InMemoryJobEventRepository();
+  it("keeps cancellation when success arrives later and records the conflict", async () => {
+    const { executionRepository, jobRepository, jobEventRepository, job, execution } = setup();
     await handleExecutionCancelled({
       executionRepository,
       jobRepository,
+      jobEventRepository,
       message: createCancelledMessage(execution.id, job.id),
     });
     const persistedExecution = executionRepository.executions.get(execution.id);
@@ -150,9 +154,56 @@ describe("handleExecutionCancelled", () => {
       jobRepository,
       jobEventRepository,
       message: success,
-    })).rejects.toMatchObject({ code: EXECUTION_ALREADY_TERMINAL });
+    })).resolves.toBeUndefined();
 
     expect(executionRepository.executions.get(execution.id)).toEqual(persistedExecution);
     expect(jobRepository.jobs.get(job.id)).toEqual(persistedJob);
+    expect(jobEventRepository.events).toContainEqual(expect.objectContaining({
+      type: JobEventType.EXECUTION_TERMINAL_CONFLICT,
+      metadata: {
+        currentStatus: ExecutionStatus.CANCELLED,
+        requestedStatus: ExecutionStatus.SUCCEEDED,
+        messageId: success.messageId,
+      },
+    }));
+  });
+
+  it("keeps success when cancellation arrives later and records the conflict", async () => {
+    const { executionRepository, jobRepository, jobEventRepository, job, execution } = setup();
+    const success: ExecutionSucceeded = {
+      messageId: "msg_first_success",
+      messageType: "execution.succeeded",
+      version: 1,
+      occurredAt: completedAt,
+      correlationId: job.id,
+      payload: { executionId: execution.id, completedAt, result: { delivered: true } },
+    };
+    await handleExecutionSucceeded({
+      executionRepository,
+      jobRepository,
+      jobEventRepository,
+      message: success,
+    });
+    const persistedExecution = executionRepository.executions.get(execution.id);
+    const persistedJob = jobRepository.jobs.get(job.id);
+    const cancellation = createCancelledMessage(execution.id, job.id);
+
+    await expect(handleExecutionCancelled({
+      executionRepository,
+      jobRepository,
+      jobEventRepository,
+      message: cancellation,
+    })).resolves.toBeUndefined();
+
+    expect(executionRepository.executions.get(execution.id)).toEqual(persistedExecution);
+    expect(jobRepository.jobs.get(job.id)).toEqual(persistedJob);
+    expect(jobEventRepository.events).toContainEqual(expect.objectContaining({
+      type: JobEventType.EXECUTION_TERMINAL_CONFLICT,
+      metadata: {
+        currentStatus: ExecutionStatus.SUCCEEDED,
+        requestedStatus: ExecutionStatus.CANCELLED,
+        messageId: cancellation.messageId,
+      },
+    }));
   });
 });
