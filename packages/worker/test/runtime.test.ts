@@ -78,7 +78,10 @@ class InMemoryWorkerTransport implements WorkerTransport {
     }
   }
 
-  async deliverCancellation(payload: unknown): Promise<void> {
+  async deliverCancellation(
+    payload: unknown,
+    messageType = "execution.cancel.requested",
+  ): Promise<void> {
     const subscription = [...this.subscriptions.values()]
       .find(({ routingKey }) => routingKey.endsWith(".execution.cancel.requested"));
 
@@ -95,7 +98,7 @@ class InMemoryWorkerTransport implements WorkerTransport {
       const parsedPayload = subscription.parsePayload(payload);
       await subscription.onMessage({
         messageId: "msg_cancel_001",
-        messageType: "execution.cancel.requested",
+        messageType,
         version: 1,
         occurredAt: "2026-08-15T12:00:01.000Z",
         correlationId: "job_001",
@@ -331,6 +334,121 @@ describe("worker runtime", () => {
       "worker.registered",
       "execution.started",
     ]);
+  });
+
+  it("aborts every concurrent duplicate handler for the same execution", async () => {
+    const transport = new InMemoryWorkerTransport();
+    let startedCount = 0;
+    let resolveAllStarted: (() => void) | undefined;
+    let releaseFirstHandler: (() => void) | undefined;
+    const allStarted = new Promise<void>((resolve) => {
+      resolveAllStarted = resolve;
+    });
+    const firstHandlerReleased = new Promise<void>((resolve) => {
+      releaseFirstHandler = resolve;
+    });
+    const signals: AbortSignal[] = [];
+    const observedAborts: boolean[] = [];
+    const worker = createWorker({
+      projectId: "prj_example",
+      name: "email-worker",
+      queues: ["emails"],
+      transport,
+    });
+
+    worker.handle("email.send", async (_, context) => {
+      const handlerIndex = startedCount;
+      signals.push(context.signal);
+      startedCount += 1;
+      if (startedCount === 3) {
+        resolveAllStarted?.();
+      }
+      if (handlerIndex === 0) {
+        await firstHandlerReleased;
+      } else {
+        await new Promise<void>((resolve) => context.signal.addEventListener("abort", () => resolve(), { once: true }));
+      }
+      observedAborts.push(context.signal.aborted);
+      return null;
+    });
+    await worker.start();
+    const firstDelivery = transport.deliver(requestedExecution);
+    const secondDelivery = transport.deliver(requestedExecution);
+    const thirdDelivery = transport.deliver(requestedExecution);
+
+    try {
+      await allStarted;
+      releaseFirstHandler?.();
+      await firstDelivery;
+      const workerId = workerRegisteredPayloadSchema.parse(transport.published[0]?.message.payload).workerId;
+
+      await transport.deliverCancellation({
+        executionId: requestedExecution.executionId,
+        jobId: requestedExecution.jobId,
+        workerId,
+        reason: "user_requested",
+      } satisfies ExecutionCancelRequestedPayload);
+
+      expect(startedCount).toBe(3);
+      expect(signals).toHaveLength(3);
+      expect(signals[0]?.aborted).toBe(false);
+      expect(signals.slice(1).every(({ aborted }) => aborted)).toBe(true);
+    } finally {
+      releaseFirstHandler?.();
+      await Promise.all([firstDelivery, secondDelivery, thirdDelivery]);
+      await worker.shutdown();
+    }
+
+    expect(observedAborts).toHaveLength(3);
+    expect(transport.published.filter(({ message }) => message.messageType === "execution.succeeded")).toHaveLength(1);
+    expect(transport.published.some(({ message }) => message.messageType === "execution.failed")).toBe(false);
+  });
+
+  it("nacks a mismatched cancellation message type without aborting", async () => {
+    const transport = new InMemoryWorkerTransport();
+    let resolveStarted: (() => void) | undefined;
+    let releaseHandler: (() => void) | undefined;
+    let signal: AbortSignal | undefined;
+    const started = new Promise<void>((resolve) => {
+      resolveStarted = resolve;
+    });
+    const released = new Promise<void>((resolve) => {
+      releaseHandler = resolve;
+    });
+    const worker = createWorker({
+      projectId: "prj_example",
+      name: "email-worker",
+      queues: ["emails"],
+      transport,
+    });
+    let delivery: Promise<void> | undefined;
+
+    try {
+      worker.handle("email.send", async (_, context) => {
+        signal = context.signal;
+        resolveStarted?.();
+        await released;
+        return null;
+      });
+      await worker.start();
+      delivery = transport.deliver(requestedExecution);
+      await started;
+      const workerId = workerRegisteredPayloadSchema.parse(transport.published[0]?.message.payload).workerId;
+
+      await transport.deliverCancellation({
+        executionId: requestedExecution.executionId,
+        jobId: requestedExecution.jobId,
+        workerId,
+        reason: "user_requested",
+      } satisfies ExecutionCancelRequestedPayload, "execution.started");
+
+      expect(signal?.aborted).toBe(false);
+      expect(transport.acknowledgements).toEqual(["ack", "nack"]);
+    } finally {
+      releaseHandler?.();
+      await delivery;
+      await worker.shutdown();
+    }
   });
 
   it("exposes throwIfCancelled and suppresses its cancellation error", async () => {

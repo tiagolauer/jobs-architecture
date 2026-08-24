@@ -77,7 +77,7 @@ const defaultSleep = async (delayMs: number): Promise<void> =>
 export class WorkerRuntime {
   private readonly unsubscribeHandlers: Array<() => Promise<void>> = [];
   private readonly activeExecutions = new Map<string, ActiveExecution>();
-  private readonly executionControllers = new Map<string, AbortController>();
+  private readonly executionControllers = new Map<string, Set<AbortController>>();
   private readonly activeTasks = new Set<Promise<void>>();
   private readonly heartbeatIntervalMs: number;
   private readonly gracePeriodMs: number;
@@ -127,7 +127,13 @@ export class WorkerRuntime {
         queueName: workerCancellationQueueName(this.options.projectId, this.options.workerId),
         routingKey: executionCancellationRoutingKey(this.options.projectId, this.options.workerId),
         parsePayload: (payload) => executionCancelRequestedPayloadSchema.parse(payload),
-        onMessage: async (message, acknowledgement) => this.cancel(message.payload, acknowledgement),
+        onMessage: async (message, acknowledgement) => {
+          if (message.messageType !== "execution.cancel.requested") {
+            acknowledgement.nack();
+            return;
+          }
+          await this.cancel(message.payload, acknowledgement);
+        },
       });
       this.unsubscribeHandlers.push(unsubscribeCancellation);
 
@@ -221,7 +227,9 @@ export class WorkerRuntime {
 
   private cancel(request: ExecutionCancelRequestedPayload, acknowledgement: MessageAcknowledgement): Promise<void> {
     if (request.workerId === this.options.workerId) {
-      this.executionControllers.get(request.executionId)?.abort();
+      for (const controller of this.executionControllers.get(request.executionId) ?? []) {
+        controller.abort();
+      }
     }
     acknowledgement.ack();
     return Promise.resolve();
@@ -307,7 +315,9 @@ export class WorkerRuntime {
       signal: controller.signal,
       throwIfCancelled: () => controller.signal.throwIfAborted(),
     };
-    this.executionControllers.set(request.executionId, controller);
+    const controllers = this.executionControllers.get(request.executionId) ?? new Set<AbortController>();
+    controllers.add(controller);
+    this.executionControllers.set(request.executionId, controllers);
     this.activeExecutions.set(request.executionId, {
       executionId: request.executionId,
       leaseId: request.leaseId,
@@ -345,9 +355,11 @@ export class WorkerRuntime {
 
       await this.reportSuccess(request.executionId, request.jobId, result);
     } finally {
-      this.activeExecutions.delete(request.executionId);
-      if (this.executionControllers.get(request.executionId) === controller) {
+      const activeControllers = this.executionControllers.get(request.executionId);
+      activeControllers?.delete(controller);
+      if (!activeControllers || activeControllers.size === 0) {
         this.executionControllers.delete(request.executionId);
+        this.activeExecutions.delete(request.executionId);
       }
     }
   }
