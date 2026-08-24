@@ -17,18 +17,35 @@ import {
 } from "./failure-harness.js";
 
 const describeDocker = isDockerAvailable() ? describe : describe.skip;
-const LOCAL_TIMEOUT_MS = 1_000;
-const LEASE_DURATION_MS = 4_000;
-const WORKER_FIXTURE_PATH = fileURLToPath(new URL("./fixtures/timeout-worker.mjs", import.meta.url));
+const LOCAL_TIMEOUT_MS = 3_000;
+const LEASE_DURATION_MS = 8_000;
+const WORKER_READY_TIMEOUT_MS = 15_000;
+const WORKSPACE_ROOT = fileURLToPath(new URL("../..", import.meta.url));
+const VITEST_PATH = fileURLToPath(
+  new URL("../../apps/control-plane/node_modules/vitest/vitest.mjs", import.meta.url),
+);
+const WORKER_FIXTURE_PATH = fileURLToPath(
+  new URL("../fixtures/timeout-worker-process.test.ts", import.meta.url),
+);
 
 const startWorkerProcess = (projectId: string, rabbitMqUrl: string) => {
-  const child = spawn(process.execPath, [WORKER_FIXTURE_PATH], {
+  const child = spawn(process.execPath, [
+    VITEST_PATH,
+    "run",
+    "--pool=threads",
+    "--poolOptions.threads.singleThread",
+    "--root",
+    WORKSPACE_ROOT,
+    WORKER_FIXTURE_PATH,
+    "--reporter=dot",
+  ], {
     env: { ...process.env, PROJECT_ID: projectId, RABBITMQ_URL: rabbitMqUrl },
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
   });
   let stderr = "";
   let exited = false;
+  type ExitResult = Readonly<{ exitedAt: number; error?: Error }>;
   child.stderr.setEncoding("utf8");
   child.stderr.on("data", (chunk: string) => {
     stderr += chunk;
@@ -41,27 +58,57 @@ const startWorkerProcess = (projectId: string, rabbitMqUrl: string) => {
       }
     });
   });
-  const exit = new Promise<void>((resolve, reject) => {
-    child.once("error", reject);
+  const exit = new Promise<ExitResult>((resolve) => {
+    child.once("error", (error) => {
+      exited = true;
+      resolve({ exitedAt: Date.now(), error });
+    });
     child.once("exit", () => {
       exited = true;
-      resolve();
+      resolve({ exitedAt: Date.now() });
     });
   });
-  const ready = Promise.race([
-    readySignal,
-    exit.then(() => {
-      throw new Error(`Worker process exited before READY: ${stderr}`);
-    }),
-  ]);
+  const terminate = async (): Promise<ExitResult> => {
+    if (!exited) {
+      child.kill("SIGKILL");
+    }
+    return exit;
+  };
+  const ready = (async () => {
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        readySignal,
+        exit.then((result) => {
+          throw result.error ?? new Error("Worker process exited before READY");
+        }),
+        new Promise<never>((_resolve, reject) => {
+          timeout = setTimeout(
+            () => reject(new Error(`Worker process was not READY within ${WORKER_READY_TIMEOUT_MS}ms`)),
+            WORKER_READY_TIMEOUT_MS,
+          );
+        }),
+      ]);
+    } catch (error) {
+      const result = await terminate();
+      throw new Error(`Worker process startup failed: ${stderr}`, {
+        cause: result.error ?? error,
+      });
+    } finally {
+      if (timeout) {
+        clearTimeout(timeout);
+      }
+    }
+  })();
 
   return {
     ready,
-    stop: async () => {
-      if (!exited) {
-        child.kill("SIGKILL");
+    stop: async (): Promise<number> => {
+      const result = await terminate();
+      if (result.error) {
+        throw result.error;
       }
-      await exit;
+      return result.exitedAt;
     },
   };
 };
@@ -79,20 +126,26 @@ describeDocker("worker crash recovery", () => {
       await crashedWorker.ready;
 
       const jobId = await submitJob(controlPlane, projectId, null, LOCAL_TIMEOUT_MS);
-      await waitForExecutions(
+      const [running] = await waitForExecutions(
         controlPlane,
         jobId,
         (executions) => executions[0]?.status === ExecutionStatus.RUNNING,
         "execution owned by worker process",
       );
+      if (!running?.startedAt) {
+        throw new Error("Running execution has no startedAt");
+      }
+      const localDeadline = Date.parse(running.startedAt) + LOCAL_TIMEOUT_MS;
       const killedAt = Date.now();
-      await crashedWorker.stop();
-      const exitedAt = Date.now();
+      const exitedAt = await crashedWorker.stop();
       expect(exitedAt).toBeGreaterThanOrEqual(killedAt);
+      expect(exitedAt).toBeLessThan(localDeadline);
 
       await waitFor(
-        async () => exitedAt + LOCAL_TIMEOUT_MS <= Date.now() ? true : undefined,
-        "local timeout interval after worker process exit",
+        async () => Math.max(localDeadline, exitedAt + LOCAL_TIMEOUT_MS) <= Date.now()
+          ? true
+          : undefined,
+        "local timeout deadlines after worker process exit",
       );
       const jobAfterLocalTimeout = await controlPlane.jobRepository.findById(projectId, jobId);
       const afterLocalTimeout = await controlPlane.executionRepository.listByJob(jobId);
