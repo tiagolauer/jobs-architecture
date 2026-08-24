@@ -446,12 +446,18 @@ export const submitJob = async (
   controlPlane: ControlPlaneHarness,
   projectId: string,
   payload: JsonValue,
+  timeoutMs?: number,
 ): Promise<string> => {
   const response = await controlPlane.app.inject({
     method: "POST",
     url: `/api/v1/projects/${projectId}/jobs`,
     headers: { "idempotency-key": randomUUID() },
-    payload: { type: "failure.run", queue: "default", payload },
+    payload: {
+      type: "failure.run",
+      queue: "default",
+      payload,
+      ...(timeoutMs === undefined ? {} : { options: { timeoutMs } }),
+    },
   });
   if (response.statusCode !== 201) {
     throw new Error(`Job submission failed: ${response.body}`);

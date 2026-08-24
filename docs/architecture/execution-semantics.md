@@ -65,6 +65,10 @@ RabbitMQ can confirm a publish and the process or database transaction can fail 
 
 The worker publishes `execution.started`, acknowledges the request, and then executes the handler. If it crashes, the lease eventually expires and the Execution becomes `ABANDONED`; retry policy can create a replacement attempt. Recovery is automatic, but completion waits for lease expiry and the replacement can overlap with an old handler that is still running but unable to heartbeat.
 
+### Local timeout -> lease expiry
+
+The worker's local timeout and the control plane lease are independent safeguards. A local timeout requires the worker event loop and runtime to execute its timer, abort the handler, and report `execution.failed`. A dead or completely stalled process can do none of those things, so passing the local deadline alone leaves the persisted Execution `RUNNING`. Missing heartbeats then let the lease expire, and the Lease Reaper is the final protection: it marks the old Execution `ABANDONED` and applies the retry policy.
+
 ### Handler side effect -> terminal report
 
 If RabbitMQ is temporarily unavailable after the handler finishes, the running worker keeps the Execution active, continues heartbeats, and retries the same terminal report with local backoff. This pending report exists only in worker memory. If the process dies after applying the side effect and before reporting it, lease recovery can execute the handler again.

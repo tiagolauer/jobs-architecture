@@ -26,11 +26,13 @@ import {
 } from "./failure-harness.js";
 
 const describeDocker = isDockerAvailable() ? describe : describe.skip;
+const LOCAL_TIMEOUT_MS = 100;
+const LEASE_DURATION_MS = 2_000;
 
 describeDocker("worker crash recovery", () => {
-  it("abandons the accepted lease and succeeds on a fenced replacement attempt", async () => {
+  it("uses lease expiry after a crashed worker cannot run its local timeout", async () => {
     const environment = await createFailureEnvironment();
-    const controlPlane = await environment.startControlPlane();
+    const controlPlane = await environment.startControlPlane({ leaseDurationMs: LEASE_DURATION_MS });
     const crashedTransport = new RabbitMqWorkerTransport({
       url: environment.rabbitMq.connectionString,
       confirmTimeoutMs: 1_000,
@@ -73,7 +75,7 @@ describeDocker("worker crash recovery", () => {
         },
       });
 
-      const jobId = await submitJob(controlPlane, projectId, null);
+      const jobId = await submitJob(controlPlane, projectId, null, LOCAL_TIMEOUT_MS);
       await accepted;
       await unsubscribe();
       unsubscribe = undefined;
@@ -84,6 +86,21 @@ describeDocker("worker crash recovery", () => {
         (executions) => executions[0]?.status === ExecutionStatus.RUNNING,
         "execution owned by crashed worker",
       );
+      await waitFor(
+        async () => Date.parse(running[0]!.startedAt!) + LOCAL_TIMEOUT_MS <= Date.now()
+          ? true
+          : undefined,
+        "local timeout deadline after worker crash",
+      );
+      const afterLocalTimeout = await controlPlane.executionRepository.listByJob(jobId);
+      expect(afterLocalTimeout).toEqual([
+        expect.objectContaining({
+          attempt: 1,
+          status: ExecutionStatus.RUNNING,
+        }),
+      ]);
+      expect(Date.parse(afterLocalTimeout[0]!.leaseExpiresAt!)).toBeGreaterThan(Date.now());
+
       await waitFor(
         async () => Date.parse(running[0]!.leaseExpiresAt!) <= Date.now() ? true : undefined,
         "expired crashed-worker lease",
