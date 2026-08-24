@@ -15,6 +15,8 @@ import { executionStartedAtMigration } from "./executions/infrastructure/executi
 import { executionCompletionMigration } from "./executions/infrastructure/execution-completion-migration.js";
 import { executionFailureMigration } from "./executions/infrastructure/execution-failure-migration.js";
 import { executionReliabilityMigration } from "./executions/infrastructure/execution-reliability-migration.js";
+import { executionCancellationMigration } from "./executions/infrastructure/execution-cancellation-migration.js";
+import { executionCancellationValidationMigration } from "./executions/infrastructure/execution-cancellation-validation-migration.js";
 import { PostgresExecutionRepository } from "./executions/infrastructure/postgres-execution-repository.js";
 import { RabbitMqMessageBus } from "./shared/messaging/rabbitmq-message-bus.js";
 import { workersMigration } from "./workers/infrastructure/workers-migration.js";
@@ -32,12 +34,15 @@ import {
   executionFailedSchema,
   executionSucceededPayloadSchema,
   executionSucceededSchema,
+  executionCancelledPayloadSchema,
+  executionCancelledSchema,
   workerRegisteredPayloadSchema,
   workerRegisteredSchema,
 } from "@jobs-architecture/protocol";
 import { handleExecutionStarted } from "./executions/application/handle-execution-started.js";
 import { handleExecutionSucceeded } from "./executions/application/handle-execution-succeeded.js";
 import { handleExecutionFailed } from "./executions/application/handle-execution-failed.js";
+import { handleExecutionCancelled } from "./executions/application/handle-execution-cancelled.js";
 import { messagingInboxMigration } from "./shared/inbox/messaging-inbox-migration.js";
 import { processInboxMessage } from "./shared/inbox/process-inbox-message.js";
 import { jobRetryLifecycleMigration } from "./jobs/infrastructure/job-retry-lifecycle-migration.js";
@@ -84,6 +89,8 @@ await migrate(database, [
   jobRetryLifecycleMigration,
   jobCancellationMigration,
   jobCancellationValidationMigration,
+  executionCancellationMigration,
+  executionCancellationValidationMigration,
   executionAttemptsMigration,
   jobEventsMigration,
 ]);
@@ -226,6 +233,26 @@ const unsubscribeExecutionFailed = await messageBus.subscribe({
     acknowledgement.ack();
   },
 });
+const unsubscribeExecutionCancelled = await messageBus.subscribe({
+  queueName: "control-plane.execution-cancelled",
+  routingKey: "project.*.execution.cancelled",
+  parsePayload: (payload) => executionCancelledPayloadSchema.parse(payload),
+  onMessage: async (message, acknowledgement) => {
+    const parsedMessage = executionCancelledSchema.parse(message);
+    await processInboxMessage({
+      database,
+      messageId: parsedMessage.messageId,
+      messageType: parsedMessage.messageType,
+      handler: (transaction) => handleExecutionCancelled({
+        executionRepository,
+        jobRepository,
+        message: parsedMessage,
+        database: transaction,
+      }),
+    });
+    acknowledgement.ack();
+  },
+});
 
 const app = buildApp({
   projectRepository,
@@ -249,6 +276,7 @@ app.addHook("onClose", async () => {
   await retryCoordinator.stop();
   await schedulerCoordinator.stop();
   await outboxPublisher.stop();
+  await unsubscribeExecutionCancelled();
   await unsubscribeExecutionFailed();
   await unsubscribeExecutionSucceeded();
   await unsubscribeExecutionStarted();

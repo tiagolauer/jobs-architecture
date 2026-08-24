@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
+  executionCancelledPayloadSchema,
+  executionCancelledSchema,
   executionFailedPayloadSchema,
   executionFailedSchema,
   executionStartedPayloadSchema,
@@ -28,6 +30,7 @@ import {
 import { buildApp } from "../../apps/control-plane/src/app.js";
 import { createExecutionCoordinator } from "../../apps/control-plane/src/executions/application/execution-coordinator.js";
 import { handleExecutionFailed } from "../../apps/control-plane/src/executions/application/handle-execution-failed.js";
+import { handleExecutionCancelled } from "../../apps/control-plane/src/executions/application/handle-execution-cancelled.js";
 import { handleExecutionStarted } from "../../apps/control-plane/src/executions/application/handle-execution-started.js";
 import { handleExecutionSucceeded } from "../../apps/control-plane/src/executions/application/handle-execution-succeeded.js";
 import { LeaseReaper } from "../../apps/control-plane/src/executions/application/lease-reaper.js";
@@ -37,6 +40,8 @@ import { executionAttemptsMigration } from "../../apps/control-plane/src/executi
 import { executionCompletionMigration } from "../../apps/control-plane/src/executions/infrastructure/execution-completion-migration.js";
 import { executionFailureMigration } from "../../apps/control-plane/src/executions/infrastructure/execution-failure-migration.js";
 import { executionReliabilityMigration } from "../../apps/control-plane/src/executions/infrastructure/execution-reliability-migration.js";
+import { executionCancellationMigration } from "../../apps/control-plane/src/executions/infrastructure/execution-cancellation-migration.js";
+import { executionCancellationValidationMigration } from "../../apps/control-plane/src/executions/infrastructure/execution-cancellation-validation-migration.js";
 import { executionStartedAtMigration } from "../../apps/control-plane/src/executions/infrastructure/execution-started-at-migration.js";
 import { executionsMigration } from "../../apps/control-plane/src/executions/infrastructure/executions-migration.js";
 import { PostgresExecutionRepository } from "../../apps/control-plane/src/executions/infrastructure/postgres-execution-repository.js";
@@ -95,6 +100,8 @@ const migrations = [
   executionCompletionMigration,
   executionFailureMigration,
   executionReliabilityMigration,
+  executionCancellationMigration,
+  executionCancellationValidationMigration,
   executionAttemptsMigration,
   workersMigration,
   workerHeartbeatMigration,
@@ -278,6 +285,26 @@ const startControlPlane = async (
             jobRepository,
             jobEventRepository,
             queueLookup,
+            message: parsed,
+            database: transaction,
+          }),
+        });
+        acknowledgement.ack();
+      },
+    }),
+    await messageBus.subscribe({
+      queueName: "control-plane.execution-cancelled",
+      routingKey: "project.*.execution.cancelled",
+      parsePayload: (payload) => executionCancelledPayloadSchema.parse(payload),
+      onMessage: async (message, acknowledgement) => {
+        const parsed = executionCancelledSchema.parse(message);
+        await processInboxMessage({
+          database,
+          messageId: parsed.messageId,
+          messageType: parsed.messageType,
+          handler: (transaction) => handleExecutionCancelled({
+            executionRepository,
+            jobRepository,
             message: parsed,
             database: transaction,
           }),

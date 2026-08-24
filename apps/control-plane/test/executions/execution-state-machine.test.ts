@@ -11,6 +11,12 @@ import {
 import { ExecutionStatus, type ExecutionStatus as ExecutionStatusValue } from "../../src/executions/domain/execution-status.js";
 
 describe("execution state machine", () => {
+  it("allows a running execution to become cancelled", () => {
+    expect(canTransitionExecution(ExecutionStatus.RUNNING, ExecutionStatus.CANCELLED)).toBe(true);
+    expect(transitionExecution(ExecutionStatus.RUNNING, ExecutionStatus.CANCELLED)).toBe(ExecutionStatus.CANCELLED);
+    expect(canTransitionExecution(ExecutionStatus.CANCELLED, ExecutionStatus.SUCCEEDED)).toBe(false);
+  });
+
   it("allows every transition in the explicit table", () => {
     for (const [from, destinations] of Object.entries(EXECUTION_STATE_TRANSITIONS) as Array<[
       ExecutionStatusValue,
@@ -33,6 +39,7 @@ describe("execution state machine", () => {
       [ExecutionStatus.FAILED, ExecutionStatus.DISPATCHED],
       [ExecutionStatus.FAILED, ExecutionStatus.RUNNING],
       [ExecutionStatus.ABANDONED, ExecutionStatus.RUNNING],
+      [ExecutionStatus.CANCELLED, ExecutionStatus.SUCCEEDED],
     ];
 
     for (const [from, to] of invalidTransitions) {

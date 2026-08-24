@@ -5,6 +5,7 @@ export const ExecutionStatus = {
   SUCCEEDED: "succeeded",
   FAILED: "failed",
   ABANDONED: "abandoned",
+  CANCELLED: "cancelled",
 } as const;
 
 export type ExecutionStatus = (typeof ExecutionStatus)[keyof typeof ExecutionStatus];

@@ -3,6 +3,7 @@ import {
   executionCancelRequestedPayloadSchema,
   executionRequestedPayloadSchema,
   type ExecutionCancelRequestedPayload,
+  type ExecutionCancelledMessage,
   type ExecutionFailedMessage,
   type ExecutionFailedPayload,
   type ExecutionRequestedPayload,
@@ -341,14 +342,14 @@ export class WorkerRuntime {
       try {
         handler = this.options.registry.get(request.jobType);
       } catch (error) {
-        if (controller.signal.aborted) {
+        if (await this.reportCancellationIfAborted(request, controller.signal)) {
           return;
         }
         await this.reportFailure(request, error);
         return;
       }
 
-      if (controller.signal.aborted) {
+      if (await this.reportCancellationIfAborted(request, controller.signal)) {
         return;
       }
 
@@ -356,14 +357,14 @@ export class WorkerRuntime {
       try {
         result = await handler(request.payload, context);
       } catch (error) {
-        if (controller.signal.aborted) {
+        if (await this.reportCancellationIfAborted(request, controller.signal)) {
           return;
         }
         await this.reportFailure(request, error);
         return;
       }
 
-      if (controller.signal.aborted) {
+      if (await this.reportCancellationIfAborted(request, controller.signal)) {
         return;
       }
 
@@ -444,6 +445,30 @@ export class WorkerRuntime {
       },
     };
     await this.publishTerminalReport(message);
+  }
+
+  private async reportCancellationIfAborted(
+    request: ExecutionRequestedPayload,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    if (!signal.aborted) {
+      return false;
+    }
+
+    const completedAt = this.now().toISOString();
+    const message: ExecutionCancelledMessage = {
+      messageId: randomUUID(),
+      messageType: "execution.cancelled",
+      version: 1,
+      occurredAt: completedAt,
+      correlationId: request.jobId,
+      payload: {
+        executionId: request.executionId,
+        completedAt,
+      },
+    };
+    await this.publishTerminalReport(message);
+    return true;
   }
 
   private async reportFailure(request: ExecutionRequestedPayload, error: unknown): Promise<void> {

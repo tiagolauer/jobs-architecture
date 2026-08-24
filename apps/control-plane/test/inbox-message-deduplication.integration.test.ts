@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { ExecutionFailed, ExecutionStarted, ExecutionSucceeded, WorkerRegistered } from "@jobs-architecture/protocol";
+import type { ExecutionCancelled, ExecutionFailed, ExecutionStarted, ExecutionSucceeded, WorkerRegistered } from "@jobs-architecture/protocol";
 import { createTestPostgres, isDockerAvailable } from "@jobs-architecture/testing";
 import { handleExecutionFailed } from "../src/executions/application/handle-execution-failed.js";
+import { handleExecutionCancelled } from "../src/executions/application/handle-execution-cancelled.js";
 import { handleExecutionStarted } from "../src/executions/application/handle-execution-started.js";
 import { handleExecutionSucceeded } from "../src/executions/application/handle-execution-succeeded.js";
 import { createExecution } from "../src/executions/domain/execution.js";
@@ -10,6 +11,8 @@ import { ExecutionStatus } from "../src/executions/domain/execution-status.js";
 import { executionCompletionMigration } from "../src/executions/infrastructure/execution-completion-migration.js";
 import { executionFailureMigration } from "../src/executions/infrastructure/execution-failure-migration.js";
 import { executionReliabilityMigration } from "../src/executions/infrastructure/execution-reliability-migration.js";
+import { executionCancellationMigration } from "../src/executions/infrastructure/execution-cancellation-migration.js";
+import { executionCancellationValidationMigration } from "../src/executions/infrastructure/execution-cancellation-validation-migration.js";
 import { executionStartedAtMigration } from "../src/executions/infrastructure/execution-started-at-migration.js";
 import { executionsMigration } from "../src/executions/infrastructure/executions-migration.js";
 import { PostgresExecutionRepository } from "../src/executions/infrastructure/postgres-execution-repository.js";
@@ -81,6 +84,8 @@ describeDocker("inbox message deduplication", () => {
       executionCompletionMigration,
       executionFailureMigration,
       executionReliabilityMigration,
+      executionCancellationMigration,
+      executionCancellationValidationMigration,
       eventsOutboxMigration,
       workersMigration,
       workerHeartbeatMigration,
@@ -520,6 +525,65 @@ describeDocker("inbox message deduplication", () => {
     await expect(deliver(secondMessage, new Date("2026-08-20T13:00:00.000Z"))).resolves.toBe(true);
     await expect(jobRepository.findByJobId(job.id)).resolves.toMatchObject({ status: JobStatus.CANCELLING });
     await expect(executionRepository.findById(execution.id)).resolves.toEqual(startedExecution);
+  }, TEST_TIMEOUT);
+
+  it("persists a cancelled execution once through the inbox", async () => {
+    if (!database || !projectRepository || !queueRepository || !jobRepository || !executionRepository) {
+      throw new Error("Cancellation inbox dependencies were not initialized");
+    }
+
+    const project = createProject({ slug: "execution-cancelled-inbox" });
+    const queue = createQueue({
+      projectId: project.id,
+      name: "cancelled-inbox",
+      concurrency: 1,
+      maxAttempts: 1,
+      timeoutMs: 1_000,
+      retryPolicy: { strategy: "fixed", baseDelayMs: 0 },
+      enabled: true,
+    });
+    const job = {
+      ...createJob({ projectId: project.id, queueId: queue.id, payload: {} }),
+      status: JobStatus.CANCELLING,
+    } as const;
+    const execution = {
+      ...createExecution({ jobId: job.id }),
+      status: ExecutionStatus.RUNNING,
+    } as const;
+    const message: ExecutionCancelled = {
+      messageId: "msg_execution_cancelled_inbox",
+      messageType: "execution.cancelled",
+      version: 1,
+      occurredAt: "2026-08-20T12:00:02.000Z",
+      correlationId: job.id,
+      payload: {
+        executionId: execution.id,
+        completedAt: "2026-08-20T12:00:02.000Z",
+      },
+    };
+    await projectRepository.create(project);
+    await queueRepository.create(queue);
+    await jobRepository.create(job);
+    await executionRepository.create(execution);
+    const deliver = () => processInboxMessage({
+      database,
+      messageId: message.messageId,
+      messageType: message.messageType,
+      handler: (transaction) => handleExecutionCancelled({
+        executionRepository,
+        jobRepository,
+        message,
+        database: transaction,
+      }),
+    });
+
+    await expect(deliver()).resolves.toBe(true);
+    await expect(deliver()).resolves.toBe(false);
+    await expect(executionRepository.findById(execution.id)).resolves.toMatchObject({
+      status: ExecutionStatus.CANCELLED,
+      finishedAt: message.payload.completedAt,
+    });
+    await expect(jobRepository.findByJobId(job.id)).resolves.toMatchObject({ status: JobStatus.CANCELLED });
   }, TEST_TIMEOUT);
 
   it("processes and deduplicates success after cancellation without retry loops", async () => {

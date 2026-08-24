@@ -38,7 +38,11 @@ class InMemoryWorkerTransport implements WorkerTransport {
     this.publishAttempts.push({ routingKey, message });
     if (
       this.terminalFailuresRemaining > 0
-      && (message.messageType === "execution.succeeded" || message.messageType === "execution.failed")
+      && (
+        message.messageType === "execution.succeeded"
+        || message.messageType === "execution.failed"
+        || message.messageType === "execution.cancelled"
+      )
     ) {
       this.terminalFailuresRemaining -= 1;
       throw new Error("RabbitMQ unavailable");
@@ -325,7 +329,7 @@ describe("worker runtime", () => {
   });
 
   it("aborts a cooperative handler without publishing a generic terminal report", async () => {
-    const transport = new InMemoryWorkerTransport();
+    const transport = new InMemoryWorkerTransport(1);
     let resolveStarted: (() => void) | undefined;
     const started = new Promise<void>((resolve) => {
       resolveStarted = resolve;
@@ -336,6 +340,8 @@ describe("worker runtime", () => {
       name: "email-worker",
       queues: ["emails"],
       transport,
+      reportRetryDelaysMs: [1],
+      sleep: async () => undefined,
     });
 
     worker.handle("email.send", async (_, context) => {
@@ -363,7 +369,18 @@ describe("worker runtime", () => {
     expect(transport.published.map(({ message }) => message.messageType)).toEqual([
       "worker.registered",
       "execution.started",
+      "execution.cancelled",
     ]);
+    const reports = transport.publishAttempts.filter(({ message }) => message.messageType === "execution.cancelled");
+    expect(reports).toHaveLength(2);
+    expect(reports[0]?.message).toEqual(reports[1]?.message);
+    expect(reports[0]?.message).toMatchObject({
+      correlationId: requestedExecution.jobId,
+      payload: {
+        executionId: requestedExecution.executionId,
+        completedAt: expect.any(String),
+      },
+    });
   });
 
   it("does not invoke the handler when cancellation arrives while execution.started is publishing", async () => {
@@ -481,6 +498,7 @@ describe("worker runtime", () => {
 
     expect(observedAborts).toHaveLength(3);
     expect(transport.published.filter(({ message }) => message.messageType === "execution.succeeded")).toHaveLength(1);
+    expect(transport.published.filter(({ message }) => message.messageType === "execution.cancelled")).toHaveLength(2);
     expect(transport.published.some(({ message }) => message.messageType === "execution.failed")).toBe(false);
   });
 
@@ -572,6 +590,7 @@ describe("worker runtime", () => {
 
     expect(cancellationThrown).toBe(true);
     expect(transport.published.some(({ message }) => message.messageType === "execution.failed")).toBe(false);
+    expect(transport.published.filter(({ message }) => message.messageType === "execution.cancelled")).toHaveLength(1);
   });
 
   it("nacks an invalid cancellation message", async () => {

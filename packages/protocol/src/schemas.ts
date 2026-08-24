@@ -34,6 +34,11 @@ export const executionCancelRequestedPayloadSchema = z.object({
   reason: z.literal("user_requested"),
 }).strict();
 
+export const executionCancelledPayloadSchema = z.object({
+  executionId: identifier,
+  completedAt: timestamp,
+}).strict();
+
 export const executionStartedPayloadSchema = z.object({
   executionId: identifier,
   jobId: identifier,
@@ -83,6 +88,10 @@ export const executionCancelRequestedSchema = messageEnvelopeSchema(executionCan
   messageType: z.literal("execution.cancel.requested"),
 });
 
+export const executionCancelledSchema = messageEnvelopeSchema(executionCancelledPayloadSchema).extend({
+  messageType: z.literal("execution.cancelled"),
+});
+
 export const executionStartedSchema = messageEnvelopeSchema(executionStartedPayloadSchema).extend({
   messageType: z.literal("execution.started"),
 });
@@ -106,6 +115,7 @@ export const workerHeartbeatSchema = messageEnvelopeSchema(workerHeartbeatPayloa
 export const protocolMessageSchema = z.union([
   executionRequestedSchema,
   executionCancelRequestedSchema,
+  executionCancelledSchema,
   executionStartedSchema,
   executionSucceededSchema,
   executionFailedSchema,
@@ -129,6 +139,7 @@ export const parseProtocolMessage = (input: unknown) => {
 
 export type ExecutionRequested = z.infer<typeof executionRequestedSchema>;
 export type ExecutionCancelRequested = z.infer<typeof executionCancelRequestedSchema>;
+export type ExecutionCancelled = z.infer<typeof executionCancelledSchema>;
 export type ExecutionStarted = z.infer<typeof executionStartedSchema>;
 export type ExecutionSucceeded = z.infer<typeof executionSucceededSchema>;
 export type ExecutionFailed = z.infer<typeof executionFailedSchema>;

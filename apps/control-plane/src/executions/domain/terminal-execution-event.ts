@@ -7,6 +7,7 @@ const TERMINAL_EXECUTION_STATUSES = new Set<ExecutionStatusValue>([
   ExecutionStatus.SUCCEEDED,
   ExecutionStatus.FAILED,
   ExecutionStatus.ABANDONED,
+  ExecutionStatus.CANCELLED,
 ]);
 
 type TerminalExecutionEventInput = Readonly<{

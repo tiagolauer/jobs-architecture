@@ -5,6 +5,7 @@ export type JsonValue = boolean | null | number | string | readonly JsonValue[] 
 export type MessageType =
   | "execution.requested"
   | "execution.cancel.requested"
+  | "execution.cancelled"
   | "execution.started"
   | "execution.succeeded"
   | "execution.failed"
@@ -36,6 +37,11 @@ export type ExecutionCancelRequestedPayload = Readonly<{
   jobId: string;
   workerId: string;
   reason: "user_requested";
+}>;
+
+export type ExecutionCancelledPayload = Readonly<{
+  executionId: string;
+  completedAt: string;
 }>;
 
 export type ExecutionStartedPayload = Readonly<{

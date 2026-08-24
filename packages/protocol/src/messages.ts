@@ -1,5 +1,6 @@
 import type {
   ExecutionCancelRequestedPayload,
+  ExecutionCancelledPayload,
   ExecutionFailedPayload,
   ExecutionRequestedPayload,
   ExecutionStartedPayload,
@@ -11,6 +12,7 @@ import type {
 
 export type ExecutionRequestedMessage = MessageEnvelope<ExecutionRequestedPayload>;
 export type ExecutionCancelRequestedMessage = MessageEnvelope<ExecutionCancelRequestedPayload>;
+export type ExecutionCancelledMessage = MessageEnvelope<ExecutionCancelledPayload>;
 export type ExecutionStartedMessage = MessageEnvelope<ExecutionStartedPayload>;
 export type ExecutionSucceededMessage = MessageEnvelope<ExecutionSucceededPayload>;
 export type ExecutionFailedMessage = MessageEnvelope<ExecutionFailedPayload>;

@@ -4,10 +4,16 @@ import { ExecutionStatus, type ExecutionStatus as ExecutionStatusValue } from ".
 export const EXECUTION_STATE_TRANSITIONS: Readonly<Record<ExecutionStatusValue, readonly ExecutionStatusValue[]>> = {
   [ExecutionStatus.CREATED]: [ExecutionStatus.DISPATCHED],
   [ExecutionStatus.DISPATCHED]: [ExecutionStatus.RUNNING],
-  [ExecutionStatus.RUNNING]: [ExecutionStatus.SUCCEEDED, ExecutionStatus.FAILED, ExecutionStatus.ABANDONED],
+  [ExecutionStatus.RUNNING]: [
+    ExecutionStatus.SUCCEEDED,
+    ExecutionStatus.FAILED,
+    ExecutionStatus.ABANDONED,
+    ExecutionStatus.CANCELLED,
+  ],
   [ExecutionStatus.SUCCEEDED]: [],
   [ExecutionStatus.FAILED]: [],
   [ExecutionStatus.ABANDONED]: [],
+  [ExecutionStatus.CANCELLED]: [],
 };
 
 export const canTransitionExecution = (from: ExecutionStatusValue, to: ExecutionStatusValue): boolean =>

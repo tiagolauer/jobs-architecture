@@ -42,6 +42,18 @@ const cancellationMessage: ExecutionCancelRequested = {
   },
 };
 
+const cancelledMessage = {
+  messageId: "msg_cancelled_001",
+  messageType: "execution.cancelled",
+  version: 1,
+  occurredAt: "2026-08-20T12:00:02.000Z",
+  correlationId: "job_001",
+  payload: {
+    executionId: "exe_001",
+    completedAt: "2026-08-20T12:00:02.000Z",
+  },
+} as const;
+
 describe("worker protocol", () => {
   it("validates execution.requested messages", () => {
     expect(executionRequestedSchema.parse(requestedMessage)).toEqual(requestedMessage);
@@ -58,6 +70,13 @@ describe("worker protocol", () => {
         code: "UNSUPPORTED_MESSAGE_VERSION",
         message: "Unsupported message version: 2",
       },
+    });
+  });
+
+  it("validates execution.cancelled version 1 messages", () => {
+    expect(parseProtocolMessage(cancelledMessage)).toMatchObject({
+      success: true,
+      data: cancelledMessage,
     });
   });
 
