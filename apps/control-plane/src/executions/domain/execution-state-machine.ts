@@ -7,11 +7,13 @@ export const EXECUTION_STATE_TRANSITIONS: Readonly<Record<ExecutionStatusValue, 
   [ExecutionStatus.RUNNING]: [
     ExecutionStatus.SUCCEEDED,
     ExecutionStatus.FAILED,
+    ExecutionStatus.TIMED_OUT,
     ExecutionStatus.ABANDONED,
     ExecutionStatus.CANCELLED,
   ],
   [ExecutionStatus.SUCCEEDED]: [],
   [ExecutionStatus.FAILED]: [],
+  [ExecutionStatus.TIMED_OUT]: [],
   [ExecutionStatus.ABANDONED]: [],
   [ExecutionStatus.CANCELLED]: [],
 };

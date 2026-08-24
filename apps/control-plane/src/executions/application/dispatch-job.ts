@@ -15,6 +15,7 @@ import type { ExecutionRepository } from "./execution-repository.js";
 export type DispatchJobInput = Readonly<{
   job: Job;
   queueName: string;
+  timeoutMs: number;
   jobRepository: JobRepository;
   executionRepository: ExecutionRepository;
   jobEventRepository: JobEventRepository;
@@ -29,12 +30,14 @@ export type DispatchJobResult =
 export type PrepareExecutionDispatchInput = Readonly<{
   job: Job;
   queueName: string;
+  timeoutMs: number;
   attempt?: number;
 }>;
 
 export const prepareExecutionDispatch = ({
   job,
   queueName,
+  timeoutMs,
   attempt = 1,
 }: PrepareExecutionDispatchInput) => {
   const execution = createExecution({ jobId: job.id, attempt });
@@ -64,6 +67,7 @@ export const prepareExecutionDispatch = ({
         jobType: job.type,
         queue: queueName,
         attempt: execution.attempt,
+        timeoutMs: job.options.timeoutMs ?? timeoutMs,
         leaseId: execution.leaseId,
         fencingToken: execution.fencingToken,
         payload: job.payload,
@@ -85,13 +89,18 @@ export const prepareExecutionDispatch = ({
 export const dispatchJob = async ({
   job,
   queueName,
+  timeoutMs,
   jobRepository,
   executionRepository,
   jobEventRepository,
   outboxRepository,
   outboxService,
 }: DispatchJobInput): Promise<DispatchJobResult> => {
-  const { execution, queuedJob, dispatchedExecution, event, jobEvent } = prepareExecutionDispatch({ job, queueName });
+  const { execution, queuedJob, dispatchedExecution, event, jobEvent } = prepareExecutionDispatch({
+    job,
+    queueName,
+    timeoutMs,
+  });
 
   const dispatched = await outboxService.transaction(async (database) => {
     const transitionedJob = await jobRepository.transitionStatus(

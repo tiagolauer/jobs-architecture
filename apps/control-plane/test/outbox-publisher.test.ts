@@ -22,6 +22,7 @@ const event: OutboxEvent = {
       jobType: "email.send",
       queue: "emails",
       attempt: 1,
+      timeoutMs: 30_000,
       leaseId: "lease_1",
       fencingToken: 1,
       payload: { recipient: "ada@example.com" },

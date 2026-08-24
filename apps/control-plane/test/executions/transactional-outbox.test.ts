@@ -125,6 +125,7 @@ describeDocker("transactional dispatch", () => {
       dispatchJob({
         job,
         queueName: queue.name,
+        timeoutMs: queue.timeoutMs,
         jobRepository,
         executionRepository,
         jobEventRepository,
@@ -170,6 +171,7 @@ describeDocker("transactional dispatch", () => {
     const dispatching = dispatchJob({
       job,
       queueName: queue.name,
+      timeoutMs: queue.timeoutMs,
       jobRepository,
       executionRepository,
       jobEventRepository,

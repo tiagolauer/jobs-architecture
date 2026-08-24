@@ -50,6 +50,7 @@ export class RetryCoordinator {
       const dispatch = prepareExecutionDispatch({
         job,
         queueName: queue.name,
+        timeoutMs: queue.timeoutMs,
         attempt: latestExecution.attempt + 1,
       });
 

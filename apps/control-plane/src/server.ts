@@ -17,6 +17,8 @@ import { executionFailureMigration } from "./executions/infrastructure/execution
 import { executionReliabilityMigration } from "./executions/infrastructure/execution-reliability-migration.js";
 import { executionCancellationMigration } from "./executions/infrastructure/execution-cancellation-migration.js";
 import { executionCancellationValidationMigration } from "./executions/infrastructure/execution-cancellation-validation-migration.js";
+import { executionTimeoutMigration } from "./executions/infrastructure/execution-timeout-migration.js";
+import { executionTimeoutValidationMigration } from "./executions/infrastructure/execution-timeout-validation-migration.js";
 import { PostgresExecutionRepository } from "./executions/infrastructure/postgres-execution-repository.js";
 import { RabbitMqMessageBus } from "./shared/messaging/rabbitmq-message-bus.js";
 import { workersMigration } from "./workers/infrastructure/workers-migration.js";
@@ -97,6 +99,8 @@ await migrate(database, [
   jobEventsMigration,
   jobEventTerminalConflictMigration,
   jobEventTerminalConflictValidationMigration,
+  executionTimeoutMigration,
+  executionTimeoutValidationMigration,
 ]);
 const jobRepository = new PostgresJobRepository(database);
 const jobEventRepository = new PostgresJobEventRepository(database);

@@ -54,7 +54,7 @@ export class SchedulerCoordinator {
         throw new Error(`Queue not found: ${job.queueId}`);
       }
 
-      const dispatch = prepareExecutionDispatch({ job, queueName: queue.name });
+      const dispatch = prepareExecutionDispatch({ job, queueName: queue.name, timeoutMs: queue.timeoutMs });
 
       const queuedJob = await this.input.jobRepository.transitionStatus(
         scheduledJob.projectId,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dispatchJob } from "../../src/executions/application/dispatch-job.js";
+import { dispatchJob, prepareExecutionDispatch } from "../../src/executions/application/dispatch-job.js";
 import type { ExecutionRepository } from "../../src/executions/application/execution-repository.js";
 import type { Execution } from "../../src/executions/domain/execution.js";
 import type { JobRepository } from "../../src/jobs/application/job-repository.js";
@@ -104,6 +104,16 @@ const job: Job = {
 };
 
 describe("dispatchJob", () => {
+  it("prefers a job timeout override over the queue timeout", () => {
+    const dispatch = prepareExecutionDispatch({
+      job: { ...job, options: { timeoutMs: 10_000 } },
+      queueName: "emails",
+      timeoutMs: 30_000,
+    });
+
+    expect(dispatch.event.payload).toMatchObject({ payload: { timeoutMs: 10_000 } });
+  });
+
   it("creates and dispatches one execution for a pending job", async () => {
     const jobRepository = new InMemoryJobRepository();
     const executionRepository = new InMemoryExecutionRepository();
@@ -115,6 +125,7 @@ describe("dispatchJob", () => {
     const result = await dispatchJob({
       job,
       queueName: "emails",
+      timeoutMs: 30_000,
       jobRepository,
       executionRepository,
       jobEventRepository,
@@ -163,6 +174,7 @@ describe("dispatchJob", () => {
             jobType: "email.send",
             queue: "emails",
             attempt: 1,
+            timeoutMs: 30_000,
             leaseId: expect.stringMatching(/^lease_/),
             fencingToken: 1,
             payload: { recipient: "ada@example.com" },

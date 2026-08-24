@@ -73,6 +73,7 @@ const createFailedMessage = (
   executionId: string,
   jobId: string,
   retryable = true,
+  type = "Error",
 ): ExecutionFailed => ({
   messageId: "msg_001",
   messageType: "execution.failed",
@@ -83,7 +84,7 @@ const createFailedMessage = (
     executionId,
     completedAt,
     error: {
-      type: "Error",
+      type,
       message: "Delivery failed",
       retryable,
     },
@@ -165,6 +166,59 @@ describe("handleExecutionFailed", () => {
     });
   });
 
+  it("marks a timed out execution and schedules the existing retry lifecycle", async () => {
+    const executionRepository = new InMemoryExecutionRepository();
+    const jobRepository = new InMemoryJobRepository();
+    const jobEventRepository = new InMemoryJobEventRepository();
+    const job = {
+      ...createJob({ projectId: queue.projectId, queueId: queue.id, payload: {} }),
+      status: JobStatus.RUNNING,
+    } as const;
+    const execution = { ...createExecution({ jobId: job.id }), status: ExecutionStatus.RUNNING } as const;
+    executionRepository.executions.set(execution.id, execution);
+    jobRepository.jobs.set(job.id, job);
+
+    await handleExecutionFailed({
+      executionRepository,
+      jobRepository,
+      jobEventRepository,
+      queueLookup,
+      message: createFailedMessage(execution.id, job.id, true, "ExecutionTimeoutError"),
+      now: fixedNow,
+    });
+
+    expect(executionRepository.executions.get(execution.id)).toMatchObject({ status: ExecutionStatus.TIMED_OUT });
+    expect(jobRepository.jobs.get(job.id)).toEqual({
+      ...job,
+      status: JobStatus.RETRYING,
+      nextAttemptAt: "2026-08-15T12:00:05.000Z",
+    });
+  });
+
+  it("keeps a non-retryable failure before timeout failed and dead", async () => {
+    const executionRepository = new InMemoryExecutionRepository();
+    const jobRepository = new InMemoryJobRepository();
+    const jobEventRepository = new InMemoryJobEventRepository();
+    const job = {
+      ...createJob({ projectId: queue.projectId, queueId: queue.id, payload: {} }),
+      status: JobStatus.RUNNING,
+    } as const;
+    const execution = { ...createExecution({ jobId: job.id }), status: ExecutionStatus.RUNNING } as const;
+    executionRepository.executions.set(execution.id, execution);
+    jobRepository.jobs.set(job.id, job);
+
+    await handleExecutionFailed({
+      executionRepository,
+      jobRepository,
+      jobEventRepository,
+      queueLookup,
+      message: createFailedMessage(execution.id, job.id, false, "NonRetryableError"),
+    });
+
+    expect(executionRepository.executions.get(execution.id)).toMatchObject({ status: ExecutionStatus.FAILED });
+    expect(jobRepository.jobs.get(job.id)).toMatchObject({ status: JobStatus.DEAD, nextAttemptAt: null });
+  });
+
   it("marks a non-retryable failure as dead", async () => {
     const executionRepository = new InMemoryExecutionRepository();
     const jobRepository = new InMemoryJobRepository();
@@ -224,7 +278,10 @@ describe("handleExecutionFailed", () => {
     });
   });
 
-  it("ignores a semantically equal failure with a different messageId", async () => {
+  it.each([
+    { type: "Error", status: ExecutionStatus.FAILED },
+    { type: "ExecutionTimeoutError", status: ExecutionStatus.TIMED_OUT },
+  ])("ignores a semantically equal $type with a different messageId", async ({ type, status }) => {
     const executionRepository = new InMemoryExecutionRepository();
     const jobRepository = new InMemoryJobRepository();
     const jobEventRepository = new InMemoryJobEventRepository();
@@ -235,7 +292,7 @@ describe("handleExecutionFailed", () => {
       workerId: "wrk_001",
       startedAt: "2026-08-15T12:00:00.000Z",
     } as const;
-    const message = createFailedMessage(execution.id, job.id);
+    const message = createFailedMessage(execution.id, job.id, true, type);
     executionRepository.executions.set(execution.id, execution);
     jobRepository.jobs.set(job.id, job);
 
@@ -250,10 +307,10 @@ describe("handleExecutionFailed", () => {
 
     expect(executionRepository.executions.get(execution.id)).toEqual({
       ...execution,
-      status: ExecutionStatus.FAILED,
+      status,
       finishedAt: completedAt,
       error: {
-        type: "Error",
+        type,
         message: "Delivery failed",
         retryable: true,
       },

@@ -27,6 +27,7 @@ export type ExecutionRequestedPayload = Readonly<{
   jobType: string;
   queue: string;
   attempt: number;
+  timeoutMs: number;
   leaseId: string;
   fencingToken: number;
   payload: JsonValue;

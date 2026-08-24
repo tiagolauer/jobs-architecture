@@ -14,6 +14,8 @@ describe("execution state machine", () => {
   it("allows a running execution to become cancelled", () => {
     expect(canTransitionExecution(ExecutionStatus.RUNNING, ExecutionStatus.CANCELLED)).toBe(true);
     expect(transitionExecution(ExecutionStatus.RUNNING, ExecutionStatus.CANCELLED)).toBe(ExecutionStatus.CANCELLED);
+    expect(canTransitionExecution(ExecutionStatus.RUNNING, ExecutionStatus.TIMED_OUT)).toBe(true);
+    expect(transitionExecution(ExecutionStatus.RUNNING, ExecutionStatus.TIMED_OUT)).toBe(ExecutionStatus.TIMED_OUT);
     expect(canTransitionExecution(ExecutionStatus.CANCELLED, ExecutionStatus.SUCCEEDED)).toBe(false);
   });
 

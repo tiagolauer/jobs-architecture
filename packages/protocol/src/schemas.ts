@@ -22,6 +22,7 @@ export const executionRequestedPayloadSchema = z.object({
   jobType: identifier,
   queue: identifier,
   attempt: z.number().int().min(1),
+  timeoutMs: z.number().int().positive(),
   leaseId: identifier,
   fencingToken: z.number().int().min(1),
   payload: jsonValueSchema,

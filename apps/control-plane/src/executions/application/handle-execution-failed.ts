@@ -30,6 +30,9 @@ export const handleExecutionFailed = async ({
   database,
   now = () => new Date(),
 }: HandleExecutionFailedInput): Promise<void> => {
+  const requestedStatus = message.payload.error.type === "ExecutionTimeoutError"
+    ? ExecutionStatus.TIMED_OUT
+    : ExecutionStatus.FAILED;
   const execution = await executionRepository.findById(
     message.payload.executionId,
     database,
@@ -42,7 +45,7 @@ export const handleExecutionFailed = async ({
 
   const disposition = classifyTerminalExecutionEvent({
     execution,
-    requestedStatus: ExecutionStatus.FAILED,
+    requestedStatus,
     currentPayload: execution.error,
     incomingPayload: message.payload.error,
   });
@@ -64,7 +67,7 @@ export const handleExecutionFailed = async ({
       jobId: job.id,
       executionId: execution.id,
       currentStatus: execution.status,
-      requestedStatus: ExecutionStatus.FAILED,
+      requestedStatus,
       messageId: message.messageId,
       originalOccurredAt: message.occurredAt,
       processedAt: now(),
@@ -75,7 +78,7 @@ export const handleExecutionFailed = async ({
 
   await executionRepository.save({
     ...execution,
-    status: transitionExecution(execution.status, ExecutionStatus.FAILED),
+    status: transitionExecution(execution.status, requestedStatus),
     finishedAt: message.payload.completedAt,
     error: message.payload.error,
   }, database);

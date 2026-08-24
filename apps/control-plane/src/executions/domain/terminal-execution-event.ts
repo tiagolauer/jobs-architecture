@@ -5,6 +5,7 @@ import { ExecutionStatus, type ExecutionStatus as ExecutionStatusValue } from ".
 const TERMINAL_EXECUTION_STATUSES = new Set<ExecutionStatusValue>([
   ExecutionStatus.SUCCEEDED,
   ExecutionStatus.FAILED,
+  ExecutionStatus.TIMED_OUT,
   ExecutionStatus.ABANDONED,
   ExecutionStatus.CANCELLED,
 ]);

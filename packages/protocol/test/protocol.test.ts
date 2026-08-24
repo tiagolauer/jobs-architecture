@@ -22,6 +22,7 @@ const requestedMessage = {
     jobType: "email.send",
     queue: "emails",
     attempt: 1,
+    timeoutMs: 30_000,
     leaseId: "lease_001",
     fencingToken: 1,
     payload: { recipient: "ada@example.com" },
@@ -57,6 +58,13 @@ const cancelledMessage = {
 describe("worker protocol", () => {
   it("validates execution.requested messages", () => {
     expect(executionRequestedSchema.parse(requestedMessage)).toEqual(requestedMessage);
+  });
+
+  it("rejects non-positive execution timeouts", () => {
+    expect(() => executionRequestedSchema.parse({
+      ...requestedMessage,
+      payload: { ...requestedMessage.payload, timeoutMs: 0 },
+    })).toThrow();
   });
 
   it("validates execution.cancel.requested version 1 messages", () => {

@@ -26,6 +26,8 @@ import { executionFailureMigration } from "../../apps/control-plane/src/executio
 import { executionReliabilityMigration } from "../../apps/control-plane/src/executions/infrastructure/execution-reliability-migration.js";
 import { executionCancellationMigration } from "../../apps/control-plane/src/executions/infrastructure/execution-cancellation-migration.js";
 import { executionCancellationValidationMigration } from "../../apps/control-plane/src/executions/infrastructure/execution-cancellation-validation-migration.js";
+import { executionTimeoutMigration } from "../../apps/control-plane/src/executions/infrastructure/execution-timeout-migration.js";
+import { executionTimeoutValidationMigration } from "../../apps/control-plane/src/executions/infrastructure/execution-timeout-validation-migration.js";
 import { executionAttemptsMigration } from "../../apps/control-plane/src/executions/infrastructure/execution-attempts-migration.js";
 import { executionStartedAtMigration } from "../../apps/control-plane/src/executions/infrastructure/execution-started-at-migration.js";
 import { executionsMigration } from "../../apps/control-plane/src/executions/infrastructure/executions-migration.js";
@@ -231,6 +233,8 @@ describeDocker("Distributed execution E2E (requires Docker: PostgreSQL + RabbitM
       jobEventsMigration,
       jobEventTerminalConflictMigration,
       jobEventTerminalConflictValidationMigration,
+      executionTimeoutMigration,
+      executionTimeoutValidationMigration,
     ]);
 
     const projectRepository = new PostgresProjectRepository(database);

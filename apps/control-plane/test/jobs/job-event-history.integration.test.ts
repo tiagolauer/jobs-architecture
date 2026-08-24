@@ -119,6 +119,7 @@ describeDocker("job reliability event history", () => {
     const result = await dispatchJob({
       job,
       queueName: queue.name,
+      timeoutMs: queue.timeoutMs,
       jobRepository,
       executionRepository,
       jobEventRepository,

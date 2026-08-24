@@ -16,7 +16,7 @@ import {
   type WorkerRegisteredMessage,
 } from "@jobs-architecture/protocol";
 import { HandlerRegistry, type ExecutionContext, type JobHandler } from "./handler-registry.js";
-import { NonRetryableError } from "./errors.js";
+import { ExecutionTimeoutError, NonRetryableError } from "./errors.js";
 import {
   executionCancellationRoutingKey,
   executionEventRoutingKey,
@@ -354,14 +354,33 @@ export class WorkerRuntime {
       }
 
       let result: JsonValue;
+      let timeout: ReturnType<typeof setTimeout> | undefined;
       try {
-        result = await handler(request.payload, context);
+        const timedOut = new Promise<never>((_resolve, reject) => {
+          timeout = setTimeout(() => {
+            const error = new ExecutionTimeoutError(request.timeoutMs);
+            controller.abort(error);
+            reject(error);
+          }, request.timeoutMs);
+        });
+        result = await Promise.race([handler(request.payload, context), timedOut]);
       } catch (error) {
+        const timeoutError = controller.signal.reason instanceof ExecutionTimeoutError
+          ? controller.signal.reason
+          : undefined;
+        if (timeoutError) {
+          await this.reportFailure(request, timeoutError);
+          return;
+        }
         if (await this.reportCancellationIfAborted(request, controller.signal)) {
           return;
         }
         await this.reportFailure(request, error);
         return;
+      } finally {
+        if (timeout) {
+          clearTimeout(timeout);
+        }
       }
 
       if (await this.reportCancellationIfAborted(request, controller.signal)) {

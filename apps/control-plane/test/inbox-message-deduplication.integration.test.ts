@@ -12,6 +12,8 @@ import { executionFailureMigration } from "../src/executions/infrastructure/exec
 import { executionReliabilityMigration } from "../src/executions/infrastructure/execution-reliability-migration.js";
 import { executionCancellationMigration } from "../src/executions/infrastructure/execution-cancellation-migration.js";
 import { executionCancellationValidationMigration } from "../src/executions/infrastructure/execution-cancellation-validation-migration.js";
+import { executionTimeoutMigration } from "../src/executions/infrastructure/execution-timeout-migration.js";
+import { executionTimeoutValidationMigration } from "../src/executions/infrastructure/execution-timeout-validation-migration.js";
 import { executionStartedAtMigration } from "../src/executions/infrastructure/execution-started-at-migration.js";
 import { executionsMigration } from "../src/executions/infrastructure/executions-migration.js";
 import { PostgresExecutionRepository } from "../src/executions/infrastructure/postgres-execution-repository.js";
@@ -95,6 +97,8 @@ describeDocker("inbox message deduplication", () => {
       jobEventsMigration,
       jobEventTerminalConflictMigration,
       jobEventTerminalConflictValidationMigration,
+      executionTimeoutMigration,
+      executionTimeoutValidationMigration,
     ]);
     projectRepository = new PostgresProjectRepository(database);
     queueRepository = new PostgresQueueRepository(database);
