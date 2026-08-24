@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import {
+  executionCancelRequestedPayloadSchema,
   executionRequestedPayloadSchema,
+  type ExecutionCancelRequestedPayload,
   type ExecutionFailedMessage,
   type ExecutionFailedPayload,
   type ExecutionRequestedPayload,
@@ -15,6 +17,7 @@ import {
 import { HandlerRegistry, type ExecutionContext, type JobHandler } from "./handler-registry.js";
 import { NonRetryableError } from "./errors.js";
 import {
+  executionCancellationRoutingKey,
   executionEventRoutingKey,
   executionRoutingKey,
   type WorkerTransport,
@@ -40,6 +43,9 @@ export type WorkerRuntimeOptions = Readonly<{
 
 const workerQueueName = (projectId: string, name: string, queue: string): string =>
   `worker.${projectId}.${name}.${queue}`;
+
+const workerCancellationQueueName = (projectId: string, workerId: string): string =>
+  `worker.${projectId}.${workerId}.cancellations`;
 
 const UNKNOWN_ERROR_TYPE = "UnknownError";
 const UNKNOWN_ERROR_MESSAGE = "Unknown error";
@@ -71,6 +77,7 @@ const defaultSleep = async (delayMs: number): Promise<void> =>
 export class WorkerRuntime {
   private readonly unsubscribeHandlers: Array<() => Promise<void>> = [];
   private readonly activeExecutions = new Map<string, ActiveExecution>();
+  private readonly executionControllers = new Map<string, AbortController>();
   private readonly activeTasks = new Set<Promise<void>>();
   private readonly heartbeatIntervalMs: number;
   private readonly gracePeriodMs: number;
@@ -115,6 +122,14 @@ export class WorkerRuntime {
     try {
       await this.register();
       this.stateValue = "READY";
+
+      const unsubscribeCancellation = await this.options.transport.subscribe<ExecutionCancelRequestedPayload>({
+        queueName: workerCancellationQueueName(this.options.projectId, this.options.workerId),
+        routingKey: executionCancellationRoutingKey(this.options.projectId, this.options.workerId),
+        parsePayload: (payload) => executionCancelRequestedPayloadSchema.parse(payload),
+        onMessage: async (message, acknowledgement) => this.cancel(message.payload, acknowledgement),
+      });
+      this.unsubscribeHandlers.push(unsubscribeCancellation);
 
       for (const queue of this.options.queues) {
         const unsubscribe = await this.options.transport.subscribe<ExecutionRequestedPayload>({
@@ -204,6 +219,14 @@ export class WorkerRuntime {
     return task;
   }
 
+  private cancel(request: ExecutionCancelRequestedPayload, acknowledgement: MessageAcknowledgement): Promise<void> {
+    if (request.workerId === this.options.workerId) {
+      this.executionControllers.get(request.executionId)?.abort();
+    }
+    acknowledgement.ack();
+    return Promise.resolve();
+  }
+
   private async waitForActiveTasks(): Promise<boolean> {
     if (this.activeTasks.size === 0) {
       return true;
@@ -275,12 +298,16 @@ export class WorkerRuntime {
   }
 
   private async execute(request: ExecutionRequestedPayload, acknowledgement: MessageAcknowledgement): Promise<void> {
+    const controller = new AbortController();
     const context: ExecutionContext = {
       executionId: request.executionId,
       jobId: request.jobId,
       attempt: request.attempt,
       fencingToken: request.fencingToken,
+      signal: controller.signal,
+      throwIfCancelled: () => controller.signal.throwIfAborted(),
     };
+    this.executionControllers.set(request.executionId, controller);
     this.activeExecutions.set(request.executionId, {
       executionId: request.executionId,
       leaseId: request.leaseId,
@@ -294,6 +321,9 @@ export class WorkerRuntime {
       try {
         handler = this.options.registry.get(request.jobType);
       } catch (error) {
+        if (controller.signal.aborted) {
+          return;
+        }
         await this.reportFailure(request, error);
         return;
       }
@@ -302,13 +332,23 @@ export class WorkerRuntime {
       try {
         result = await handler(request.payload, context);
       } catch (error) {
+        if (controller.signal.aborted) {
+          return;
+        }
         await this.reportFailure(request, error);
+        return;
+      }
+
+      if (controller.signal.aborted) {
         return;
       }
 
       await this.reportSuccess(request.executionId, request.jobId, result);
     } finally {
       this.activeExecutions.delete(request.executionId);
+      if (this.executionControllers.get(request.executionId) === controller) {
+        this.executionControllers.delete(request.executionId);
+      }
     }
   }
 

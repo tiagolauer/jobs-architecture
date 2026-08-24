@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import type {
+  ExecutionCancelRequestedPayload,
   ExecutionRequestedPayload,
   MessageAcknowledgement,
   MessageEnvelope,
   Subscription,
 } from "@jobs-architecture/protocol";
+import { workerRegisteredPayloadSchema } from "@jobs-architecture/protocol";
 import { UNSUPPORTED_JOB_TYPE } from "../src/handler-registry.js";
 import { NonRetryableError } from "../src/index.js";
 import type { WorkerTransport } from "../src/transport.js";
@@ -17,7 +19,7 @@ class InMemoryWorkerTransport implements WorkerTransport {
   readonly acknowledgements: string[] = [];
   readonly published: Array<Readonly<{ routingKey: string; message: MessageEnvelope<unknown, string> }>> = [];
   readonly publishAttempts: Array<Readonly<{ routingKey: string; message: MessageEnvelope<unknown, string> }>> = [];
-  private subscription: Subscription<ExecutionRequestedPayload> | undefined;
+  private readonly subscriptions = new Map<string, Subscription<unknown>>();
 
   constructor(private terminalFailuresRemaining = 0) {}
 
@@ -38,7 +40,7 @@ class InMemoryWorkerTransport implements WorkerTransport {
   }
 
   async subscribe<TPayload>(subscription: Subscription<TPayload>): Promise<() => Promise<void>> {
-    this.subscription = subscription as unknown as Subscription<ExecutionRequestedPayload>;
+    this.subscriptions.set(subscription.routingKey, subscription as unknown as Subscription<unknown>);
 
     return async () => {
       this.unsubscribed = true;
@@ -50,7 +52,9 @@ class InMemoryWorkerTransport implements WorkerTransport {
   }
 
   async deliver(payload: unknown): Promise<void> {
-    if (!this.subscription) {
+    const subscription = [...this.subscriptions.values()].find(({ routingKey }) => routingKey.includes(".queue."));
+
+    if (!subscription) {
       throw new Error("Worker is not subscribed");
     }
 
@@ -60,13 +64,41 @@ class InMemoryWorkerTransport implements WorkerTransport {
     };
 
     try {
-      const parsedPayload = this.subscription.parsePayload(payload);
-      await this.subscription.onMessage({
+      const parsedPayload = subscription.parsePayload(payload);
+      await subscription.onMessage({
         messageId: "msg_001",
         messageType: "execution.requested",
         version: 1,
         occurredAt: "2026-08-15T12:00:00.000Z",
-        correlationId: parsedPayload.jobId,
+        correlationId: "job_001",
+        payload: parsedPayload,
+      }, acknowledgement);
+    } catch {
+      acknowledgement.nack();
+    }
+  }
+
+  async deliverCancellation(payload: unknown): Promise<void> {
+    const subscription = [...this.subscriptions.values()]
+      .find(({ routingKey }) => routingKey.endsWith(".execution.cancel.requested"));
+
+    if (!subscription) {
+      throw new Error("Worker is not subscribed to cancellations");
+    }
+
+    const acknowledgement: MessageAcknowledgement = {
+      ack: () => this.acknowledgements.push("ack"),
+      nack: () => this.acknowledgements.push("nack"),
+    };
+
+    try {
+      const parsedPayload = subscription.parsePayload(payload);
+      await subscription.onMessage({
+        messageId: "msg_cancel_001",
+        messageType: "execution.cancel.requested",
+        version: 1,
+        occurredAt: "2026-08-15T12:00:01.000Z",
+        correlationId: "job_001",
         payload: parsedPayload,
       }, acknowledgement);
     } catch {
@@ -121,9 +153,17 @@ describe("worker runtime", () => {
       jobId: string;
       attempt: number;
       fencingToken: number;
+      signal: AbortSignal;
+      throwIfCancelled(): void;
     }>) => {
       publishedBeforeHandler.push(transport.published.map(({ message }) => message.messageType));
-      received.push({ payload, ...context });
+      received.push({
+        payload,
+        executionId: context.executionId,
+        jobId: context.jobId,
+        attempt: context.attempt,
+        fencingToken: context.fencingToken,
+      });
 
       return { delivered: true };
     };
@@ -249,6 +289,111 @@ describe("worker runtime", () => {
 
     expect(acknowledgementsSeenByHandler).toEqual([["ack"]]);
     expect(publishedBeforeHandler).toEqual([["worker.registered", "execution.started"]]);
+  });
+
+  it("aborts a cooperative handler without publishing a generic terminal report", async () => {
+    const transport = new InMemoryWorkerTransport();
+    let resolveStarted: (() => void) | undefined;
+    const started = new Promise<void>((resolve) => {
+      resolveStarted = resolve;
+    });
+    let observedAbort = false;
+    const worker = createWorker({
+      projectId: "prj_example",
+      name: "email-worker",
+      queues: ["emails"],
+      transport,
+    });
+
+    worker.handle("email.send", async (_, context) => {
+      resolveStarted?.();
+      await new Promise<void>((resolve) => context.signal.addEventListener("abort", () => resolve(), { once: true }));
+      observedAbort = context.signal.aborted;
+      return null;
+    });
+    await worker.start();
+    const delivery = transport.deliver(requestedExecution);
+    await started;
+    const workerId = workerRegisteredPayloadSchema.parse(transport.published[0]?.message.payload).workerId;
+
+    await transport.deliverCancellation({
+      executionId: requestedExecution.executionId,
+      jobId: requestedExecution.jobId,
+      workerId,
+      reason: "user_requested",
+    } satisfies ExecutionCancelRequestedPayload);
+    await delivery;
+    await worker.shutdown();
+
+    expect(observedAbort).toBe(true);
+    expect(transport.acknowledgements).toEqual(["ack", "ack"]);
+    expect(transport.published.map(({ message }) => message.messageType)).toEqual([
+      "worker.registered",
+      "execution.started",
+    ]);
+  });
+
+  it("exposes throwIfCancelled and suppresses its cancellation error", async () => {
+    const transport = new InMemoryWorkerTransport();
+    let resolveStarted: (() => void) | undefined;
+    const started = new Promise<void>((resolve) => {
+      resolveStarted = resolve;
+    });
+    let cancellationThrown = false;
+    const worker = createWorker({
+      projectId: "prj_example",
+      name: "email-worker",
+      queues: ["emails"],
+      transport,
+    });
+
+    worker.handle("email.send", async (_, context) => {
+      resolveStarted?.();
+      await new Promise<void>((resolve) => context.signal.addEventListener("abort", () => resolve(), { once: true }));
+      try {
+        context.throwIfCancelled();
+      } catch (error) {
+        cancellationThrown = true;
+        throw error;
+      }
+      return null;
+    });
+    await worker.start();
+    const delivery = transport.deliver(requestedExecution);
+    await started;
+    const workerId = workerRegisteredPayloadSchema.parse(transport.published[0]?.message.payload).workerId;
+
+    await transport.deliverCancellation({
+      executionId: requestedExecution.executionId,
+      jobId: requestedExecution.jobId,
+      workerId,
+      reason: "user_requested",
+    } satisfies ExecutionCancelRequestedPayload);
+    await delivery;
+    await worker.shutdown();
+
+    expect(cancellationThrown).toBe(true);
+    expect(transport.published.some(({ message }) => message.messageType === "execution.failed")).toBe(false);
+  });
+
+  it("nacks an invalid cancellation message", async () => {
+    const transport = new InMemoryWorkerTransport();
+    const worker = createWorker({
+      projectId: "prj_example",
+      name: "email-worker",
+      queues: ["emails"],
+      transport,
+    });
+
+    await worker.start();
+    await transport.deliverCancellation({
+      executionId: requestedExecution.executionId,
+      jobId: requestedExecution.jobId,
+      workerId: "wrk_invalid",
+    });
+    await worker.shutdown();
+
+    expect(transport.acknowledgements).toEqual(["nack"]);
   });
 
   it("reports only safe fields and marks common errors as retryable", async () => {

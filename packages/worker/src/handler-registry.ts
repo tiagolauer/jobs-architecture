@@ -7,6 +7,8 @@ export type JobHandlerContext = Readonly<{
   jobId: string;
   attempt: number;
   fencingToken: number;
+  signal: AbortSignal;
+  throwIfCancelled(): void;
 }>;
 
 export type ExecutionContext = JobHandlerContext;

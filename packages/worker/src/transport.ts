@@ -34,6 +34,9 @@ export const executionRoutingKey = (projectId: string, queueName: string): strin
 export const executionEventRoutingKey = (projectId: string, eventType: string): string =>
   `project.${projectId}.${eventType}`;
 
+export const executionCancellationRoutingKey = (projectId: string, workerId: string): string =>
+  `project.${projectId}.worker.${workerId}.execution.cancel.requested`;
+
 export const workerRegistrationRoutingKey = (projectId: string): string => `project.${projectId}.worker.registered`;
 
 export const workerHeartbeatRoutingKey = (projectId: string): string => `project.${projectId}.worker.heartbeat`;
