@@ -67,7 +67,7 @@ The worker publishes `execution.started`, acknowledges the request, and then exe
 
 ### Local timeout -> lease expiry
 
-The worker's local timeout and the control plane lease are independent safeguards. A local timeout requires the worker event loop and runtime to execute its timer, abort the handler, and report `execution.failed`. A dead or completely stalled process can do none of those things, so passing the local deadline alone leaves the persisted Execution `RUNNING`. Missing heartbeats then let the lease expire, and the Lease Reaper is the final protection: it marks the old Execution `ABANDONED` and applies the retry policy.
+The worker's local timeout and the control plane lease are independent safeguards. A local timeout requires the worker event loop and runtime to execute its timer, signal cooperative abort through `AbortSignal`, and report the Execution as `TIMED_OUT`. It cannot force-stop the handler, event loop, or process, and a handler that ignores the signal can continue external side effects. A dead or completely stalled process cannot run the timer, heartbeat, or report, so passing the local deadline alone leaves the persisted Execution `RUNNING`. Missing heartbeats then let the lease expire, and the Lease Reaper is the final protection: it marks the old Execution `ABANDONED` and applies the retry policy.
 
 ### Handler side effect -> terminal report
 
