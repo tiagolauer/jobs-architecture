@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  DEFAULT_EXECUTION_TIMEOUT_MS,
+  MAX_EXECUTION_TIMEOUT_MS,
   type ExecutionCancelRequested,
   executionCancelRequestedSchema,
   executionFailedSchema,
@@ -64,6 +66,24 @@ describe("worker protocol", () => {
     expect(() => executionRequestedSchema.parse({
       ...requestedMessage,
       payload: { ...requestedMessage.payload, timeoutMs: 0 },
+    })).toThrow();
+  });
+
+  it("defaults legacy execution.requested version 1 messages", () => {
+    const { timeoutMs: _timeoutMs, ...legacyPayload } = requestedMessage.payload;
+    const parsed = executionRequestedSchema.parse({ ...requestedMessage, payload: legacyPayload });
+
+    expect(parsed.payload.timeoutMs).toBe(DEFAULT_EXECUTION_TIMEOUT_MS);
+  });
+
+  it("accepts the native timer maximum and rejects one millisecond above it", () => {
+    expect(executionRequestedSchema.parse({
+      ...requestedMessage,
+      payload: { ...requestedMessage.payload, timeoutMs: MAX_EXECUTION_TIMEOUT_MS },
+    }).payload.timeoutMs).toBe(MAX_EXECUTION_TIMEOUT_MS);
+    expect(() => executionRequestedSchema.parse({
+      ...requestedMessage,
+      payload: { ...requestedMessage.payload, timeoutMs: MAX_EXECUTION_TIMEOUT_MS + 1 },
     })).toThrow();
   });
 

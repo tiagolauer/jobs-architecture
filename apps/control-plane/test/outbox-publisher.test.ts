@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import type { MessageBus, MessageEnvelope, Subscription } from "@jobs-architecture/protocol";
+import {
+  DEFAULT_EXECUTION_TIMEOUT_MS,
+  type MessageBus,
+  type MessageEnvelope,
+  type Subscription,
+} from "@jobs-architecture/protocol";
 import { OutboxPublisher } from "../src/shared/outbox/application/outbox-publisher.js";
 import type { OutboxPublisherRepository, OutboxPublishResult } from "../src/shared/outbox/application/outbox-repository.js";
 import type { OutboxEvent } from "../src/shared/outbox/domain/outbox-event.js";
@@ -49,6 +54,28 @@ const cancellationEvent: OutboxEvent = {
       jobId: "job_1",
       workerId: "wrk_1",
       reason: "user_requested",
+    },
+  },
+};
+
+const legacyExecutionEvent: OutboxEvent = {
+  ...event,
+  id: "out_legacy",
+  payload: {
+    messageId: "exe_legacy",
+    messageType: "execution.requested",
+    version: 1,
+    occurredAt: "2026-08-20T12:00:00.000Z",
+    correlationId: "job_legacy",
+    payload: {
+      executionId: "exe_legacy",
+      jobId: "job_legacy",
+      jobType: "email.send",
+      queue: "emails",
+      attempt: 1,
+      leaseId: "lease_legacy",
+      fencingToken: 1,
+      payload: {},
     },
   },
 };
@@ -109,6 +136,31 @@ describe("OutboxPublisher", () => {
     expect(messageBus.published).toEqual([{
       routingKey: "project.prj_1.worker.wrk_1.execution.cancel.requested",
       message: cancellationEvent.payload,
+    }]);
+  });
+
+  it("publishes pre-upgrade execution requests with the v1 timeout fallback", async () => {
+    const messageBus = new StubMessageBus();
+    const publisher = new OutboxPublisher(new StubOutboxPublisherRepository(legacyExecutionEvent), messageBus);
+
+    await publisher.publishBatch();
+
+    expect(messageBus.published).toEqual([{
+      routingKey: "project.prj_1.queue.emails",
+      message: {
+        ...legacyExecutionEvent.payload,
+        payload: {
+          executionId: "exe_legacy",
+          jobId: "job_legacy",
+          jobType: "email.send",
+          queue: "emails",
+          attempt: 1,
+          timeoutMs: DEFAULT_EXECUTION_TIMEOUT_MS,
+          leaseId: "lease_legacy",
+          fencingToken: 1,
+          payload: {},
+        },
+      },
     }]);
   });
 });

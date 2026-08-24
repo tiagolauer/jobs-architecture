@@ -1,4 +1,5 @@
 import { createId } from "../../shared/ids/id.js";
+import { assertExecutionTimeoutMs } from "../../shared/execution-timeout.js";
 import { JobStatus, type JobStatus as JobStatusValue } from "./job-status.js";
 
 export type JsonValue =
@@ -51,6 +52,10 @@ export const createJob = ({
   options = {},
   scheduledAt = null,
 }: CreateJobInput): Job => {
+  if (options.timeoutMs !== undefined) {
+    assertExecutionTimeoutMs(options.timeoutMs);
+  }
+
   const now = new Date();
   const scheduledAtUtc = scheduledAt === null ? null : new Date(scheduledAt.getTime());
 

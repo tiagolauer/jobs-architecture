@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { MAX_EXECUTION_TIMEOUT_MS } from "../src/shared/execution-timeout.js";
 import { buildApp } from "../src/app.js";
 import type { ExecutionCoordinator } from "../src/executions/application/execution-coordinator.js";
 import type { ExecutionRepository } from "../src/executions/application/execution-repository.js";
@@ -193,7 +194,7 @@ describe("job HTTP routes", () => {
         type: "email.send",
         queue: "emails",
         payload: { recipient: "ada@example.com" },
-        options: { maxAttempts: 2, timeoutMs: 10_000 },
+        options: { maxAttempts: 2, timeoutMs: MAX_EXECUTION_TIMEOUT_MS },
       },
     });
 
@@ -635,15 +636,20 @@ describe("job HTTP routes", () => {
     });
     apps.push(app);
 
-    const response = await app.inject({
-      method: "POST",
-      url: `/api/v1/projects/${project.id}/jobs`,
-      payload: { type: "email.send", queue: "emails", payload: {}, options: { maxAttempts: 0 } },
-    });
+    for (const options of [
+      { maxAttempts: 0 },
+      { timeoutMs: MAX_EXECUTION_TIMEOUT_MS + 1 },
+    ]) {
+      const response = await app.inject({
+        method: "POST",
+        url: `/api/v1/projects/${project.id}/jobs`,
+        payload: { type: "email.send", queue: "emails", payload: {}, options },
+      });
 
-    expect(response.statusCode).toBe(400);
-    expect(response.json()).toEqual({
-      error: { code: "VALIDATION_ERROR", message: "Request validation failed", requestId: expect.any(String) },
-    });
+      expect(response.statusCode).toBe(400);
+      expect(response.json()).toEqual({
+        error: { code: "VALIDATION_ERROR", message: "Request validation failed", requestId: expect.any(String) },
+      });
+    }
   });
 });

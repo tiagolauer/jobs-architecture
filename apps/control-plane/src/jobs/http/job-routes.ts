@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import { MAX_EXECUTION_TIMEOUT_MS } from "../../shared/execution-timeout.js";
 import { isResourceId } from "../../shared/ids/id.js";
 import { sendError } from "../../shared/http/error-handler.js";
 import type { ProjectLookup } from "../../projects/application/project-lookup.js";
@@ -52,7 +53,7 @@ const jobBodySchema = {
       additionalProperties: false,
       properties: {
         maxAttempts: { type: "integer", minimum: 1 },
-        timeoutMs: { type: "integer", minimum: 1 },
+        timeoutMs: { type: "integer", minimum: 1, maximum: MAX_EXECUTION_TIMEOUT_MS },
       },
     },
   },

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { MAX_EXECUTION_TIMEOUT_MS } from "../src/shared/execution-timeout.js";
 import { buildApp } from "../src/app.js";
 import type { JobRepository } from "../src/jobs/application/job-repository.js";
 import type { Job } from "../src/jobs/domain/job.js";
@@ -83,7 +84,7 @@ describe("queue HTTP routes", () => {
         name: "emails",
         concurrency: 4,
         maxAttempts: 3,
-        timeoutMs: 30_000,
+        timeoutMs: MAX_EXECUTION_TIMEOUT_MS,
         retryPolicy: { strategy: "exponential", baseDelayMs: 1_000 },
         enabled: true,
       },
@@ -96,7 +97,7 @@ describe("queue HTTP routes", () => {
       name: "emails",
       concurrency: 4,
       maxAttempts: 3,
-      timeoutMs: 30_000,
+      timeoutMs: MAX_EXECUTION_TIMEOUT_MS,
       retryPolicy: { strategy: "exponential", baseDelayMs: 1_000 },
       enabled: true,
     });
@@ -218,6 +219,7 @@ describe("queue HTTP routes", () => {
       { ...queue, concurrency: 0 },
       { ...queue, maxAttempts: 0 },
       { ...queue, timeoutMs: 0 },
+      { ...queue, timeoutMs: MAX_EXECUTION_TIMEOUT_MS + 1 },
       { ...queue, retryPolicy: { strategy: "fixed", baseDelayMs: -1 } },
       { ...queue, retryPolicy: { strategy: "linear", baseDelayMs: 1_000 } },
       { ...queue, enabled: "true" },

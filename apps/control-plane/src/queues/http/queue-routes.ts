@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import { MAX_EXECUTION_TIMEOUT_MS } from "../../shared/execution-timeout.js";
 import type { ProjectLookup } from "../../projects/application/project-lookup.js";
 import { isResourceId } from "../../shared/ids/id.js";
 import { sendError } from "../../shared/http/error-handler.js";
@@ -37,7 +38,7 @@ const queueBodySchema = {
     name: { type: "string", minLength: 1 },
     concurrency: { type: "integer", minimum: 1 },
     maxAttempts: { type: "integer", minimum: 1 },
-    timeoutMs: { type: "integer", minimum: 1 },
+    timeoutMs: { type: "integer", minimum: 1, maximum: MAX_EXECUTION_TIMEOUT_MS },
     retryPolicy: {
       type: "object",
       required: ["strategy", "baseDelayMs"],

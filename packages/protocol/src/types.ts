@@ -1,5 +1,8 @@
 import type { z } from "zod";
 
+export const DEFAULT_EXECUTION_TIMEOUT_MS = 30_000;
+export const MAX_EXECUTION_TIMEOUT_MS = 2_147_483_647;
+
 export type JsonValue = boolean | null | number | string | readonly JsonValue[] | { readonly [key: string]: JsonValue };
 
 export type MessageType =

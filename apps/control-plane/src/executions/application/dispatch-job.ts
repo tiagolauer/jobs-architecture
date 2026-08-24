@@ -1,4 +1,5 @@
 import type { JobRepository } from "../../jobs/application/job-repository.js";
+import { assertExecutionTimeoutMs } from "../../shared/execution-timeout.js";
 import type { JobEventRepository } from "../../jobs/application/job-event-repository.js";
 import type { Job } from "../../jobs/domain/job.js";
 import { createJobEvent, JobEventType } from "../../jobs/domain/job-event.js";
@@ -40,6 +41,8 @@ export const prepareExecutionDispatch = ({
   timeoutMs,
   attempt = 1,
 }: PrepareExecutionDispatchInput) => {
+  const executionTimeoutMs = job.options.timeoutMs ?? timeoutMs;
+  assertExecutionTimeoutMs(executionTimeoutMs);
   const execution = createExecution({ jobId: job.id, attempt });
   const queuedJob = {
     ...job,
@@ -67,7 +70,7 @@ export const prepareExecutionDispatch = ({
         jobType: job.type,
         queue: queueName,
         attempt: execution.attempt,
-        timeoutMs: job.options.timeoutMs ?? timeoutMs,
+        timeoutMs: executionTimeoutMs,
         leaseId: execution.leaseId,
         fencingToken: execution.fencingToken,
         payload: job.payload,

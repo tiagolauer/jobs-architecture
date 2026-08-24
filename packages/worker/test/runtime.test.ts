@@ -6,7 +6,7 @@ import type {
   MessageEnvelope,
   Subscription,
 } from "@jobs-architecture/protocol";
-import { workerRegisteredPayloadSchema } from "@jobs-architecture/protocol";
+import { DEFAULT_EXECUTION_TIMEOUT_MS, workerRegisteredPayloadSchema } from "@jobs-architecture/protocol";
 import { UNSUPPORTED_JOB_TYPE } from "../src/handler-registry.js";
 import { NonRetryableError } from "../src/index.js";
 import type { WorkerTransport } from "../src/transport.js";
@@ -902,6 +902,143 @@ describe("worker runtime", () => {
       expect(transport.published.some(({ message }) => message.messageType === "execution.succeeded")).toBe(false);
       await worker.shutdown();
       expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      await worker.shutdown();
+      vi.useRealTimers();
+    }
+  });
+
+  it("consumes a legacy execution request using the v1 timeout fallback", async () => {
+    const transport = new InMemoryWorkerTransport();
+    const worker = createWorker({
+      projectId: "prj_example",
+      name: "email-worker",
+      queues: ["emails"],
+      transport,
+    });
+    let handlerCalls = 0;
+    const { timeoutMs: _timeoutMs, ...legacyRequest } = requestedExecution;
+
+    worker.handle("email.send", async () => {
+      handlerCalls += 1;
+      return { timeoutMs: DEFAULT_EXECUTION_TIMEOUT_MS };
+    });
+    await worker.start();
+    await transport.deliver(legacyRequest);
+    await worker.shutdown();
+
+    expect(handlerCalls).toBe(1);
+    expect(transport.published.at(-1)?.message).toMatchObject({
+      messageType: "execution.succeeded",
+      payload: { result: { timeoutMs: DEFAULT_EXECUTION_TIMEOUT_MS } },
+    });
+  });
+
+  it("reports one timeout when timeout wins before a later operator cancellation", async () => {
+    vi.useFakeTimers();
+    const transport = new InMemoryWorkerTransport();
+    const worker = createWorker({
+      projectId: "prj_example",
+      name: "email-worker",
+      queues: ["emails"],
+      transport,
+    });
+    let handlerCalls = 0;
+
+    try {
+      worker.handle("email.send", async (_payload, context) => {
+        handlerCalls += 1;
+        await new Promise<void>((_resolve, reject) => {
+          context.signal.addEventListener("abort", () => reject(context.signal.reason), { once: true });
+        });
+        return null;
+      });
+      await worker.start();
+      const workerId = workerRegisteredPayloadSchema.parse(transport.published[0]?.message.payload).workerId;
+      const delivery = transport.deliver({ ...requestedExecution, timeoutMs: 30 });
+
+      await vi.advanceTimersByTimeAsync(30);
+      await transport.deliverCancellation({
+        executionId: requestedExecution.executionId,
+        jobId: requestedExecution.jobId,
+        workerId,
+        reason: "user_requested",
+      });
+      await delivery;
+
+      expect(handlerCalls).toBe(1);
+      expect(transport.published.filter(({ message }) => message.messageType === "execution.failed")).toHaveLength(1);
+      expect(transport.published.some(({ message }) => message.messageType === "execution.cancelled")).toBe(false);
+    } finally {
+      await worker.shutdown();
+      vi.useRealTimers();
+    }
+  });
+
+  it("reports one success when the handler completes just before its deadline", async () => {
+    vi.useFakeTimers();
+    const transport = new InMemoryWorkerTransport();
+    const worker = createWorker({
+      projectId: "prj_example",
+      name: "email-worker",
+      queues: ["emails"],
+      transport,
+    });
+    let handlerCalls = 0;
+
+    try {
+      worker.handle("email.send", async () => {
+        handlerCalls += 1;
+        await new Promise<void>((resolve) => setTimeout(resolve, 29));
+        return { delivered: true };
+      });
+      await worker.start();
+      const delivery = transport.deliver({ ...requestedExecution, timeoutMs: 30 });
+
+      await vi.advanceTimersByTimeAsync(29);
+      await delivery;
+      await vi.advanceTimersByTimeAsync(1);
+
+      expect(handlerCalls).toBe(1);
+      expect(transport.published.filter(({ message }) => message.messageType === "execution.succeeded")).toHaveLength(1);
+      expect(transport.published.some(({ message }) => message.messageType === "execution.failed")).toBe(false);
+    } finally {
+      await worker.shutdown();
+      vi.useRealTimers();
+    }
+  });
+
+  it("retries the same timeout report without reexecuting the handler", async () => {
+    vi.useFakeTimers();
+    const transport = new InMemoryWorkerTransport(1);
+    const worker = createWorker({
+      projectId: "prj_example",
+      name: "email-worker",
+      queues: ["emails"],
+      transport,
+      reportRetryDelaysMs: [10],
+    });
+    let handlerCalls = 0;
+
+    try {
+      worker.handle("email.send", async (_payload, context) => {
+        handlerCalls += 1;
+        await new Promise<void>((_resolve, reject) => {
+          context.signal.addEventListener("abort", () => reject(context.signal.reason), { once: true });
+        });
+        return null;
+      });
+      await worker.start();
+      const delivery = transport.deliver({ ...requestedExecution, timeoutMs: 30 });
+
+      await vi.advanceTimersByTimeAsync(30);
+      await vi.advanceTimersByTimeAsync(10);
+      await delivery;
+
+      const reports = transport.publishAttempts.filter(({ message }) => message.messageType === "execution.failed");
+      expect(handlerCalls).toBe(1);
+      expect(reports).toHaveLength(2);
+      expect(reports[0]?.message).toEqual(reports[1]?.message);
     } finally {
       await worker.shutdown();
       vi.useRealTimers();

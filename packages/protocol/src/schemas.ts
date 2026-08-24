@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { messageEnvelopeSchema } from "./envelope.js";
-import type { JsonValue } from "./types.js";
+import {
+  DEFAULT_EXECUTION_TIMEOUT_MS,
+  MAX_EXECUTION_TIMEOUT_MS,
+  type JsonValue,
+} from "./types.js";
 
 const jsonValueSchema: z.ZodType<JsonValue> = z.lazy(() =>
   z.union([
@@ -22,7 +26,7 @@ export const executionRequestedPayloadSchema = z.object({
   jobType: identifier,
   queue: identifier,
   attempt: z.number().int().min(1),
-  timeoutMs: z.number().int().positive(),
+  timeoutMs: z.number().int().positive().max(MAX_EXECUTION_TIMEOUT_MS).default(DEFAULT_EXECUTION_TIMEOUT_MS),
   leaseId: identifier,
   fencingToken: z.number().int().min(1),
   payload: jsonValueSchema,

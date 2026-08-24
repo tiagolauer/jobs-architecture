@@ -1,4 +1,5 @@
 import { createId } from "../../shared/ids/id.js";
+import { assertExecutionTimeoutMs } from "../../shared/execution-timeout.js";
 import type { RetryPolicy } from "./retry-policy.js";
 
 export type Queue = Readonly<{
@@ -31,14 +32,18 @@ export const createQueue = ({
   timeoutMs,
   retryPolicy,
   enabled,
-}: CreateQueueInput): Queue => ({
-  id: createId("que"),
-  projectId,
-  name,
-  concurrency,
-  maxAttempts,
-  timeoutMs,
-  retryPolicy,
-  enabled,
-  createdAt: new Date().toISOString(),
-});
+}: CreateQueueInput): Queue => {
+  assertExecutionTimeoutMs(timeoutMs);
+
+  return {
+    id: createId("que"),
+    projectId,
+    name,
+    concurrency,
+    maxAttempts,
+    timeoutMs,
+    retryPolicy,
+    enabled,
+    createdAt: new Date().toISOString(),
+  };
+};
