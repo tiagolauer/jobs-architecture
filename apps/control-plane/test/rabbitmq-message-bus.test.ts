@@ -8,6 +8,7 @@ import {
 import type { MessageBus } from "../src/shared/messaging/message-bus.js";
 
 const TEST_TIMEOUT = 120_000;
+const DELIVERY_TIMEOUT = 5_000;
 
 type TestMessagePayload = Readonly<{
   value: string;
@@ -75,5 +76,154 @@ describe("RabbitMqMessageBus", () => {
     await unsubscribe();
 
     expect(received).toEqual([message]);
+  }, TEST_TIMEOUT);
+
+  it("redelivers a valid message when its handler fails once", async () => {
+    if (!messageBus) {
+      throw new Error("RabbitMQ message bus was not initialized");
+    }
+
+    const routingKey = executionRoutingKey("project-redelivery", "queue-redelivery");
+    const message: MessageEnvelope<TestMessagePayload, "test.message"> = {
+      messageId: "message-redelivery-1",
+      messageType: "test.message",
+      version: 1,
+      occurredAt: "2026-08-24T12:00:00.000Z",
+      correlationId: "correlation-redelivery-1",
+      payload: { value: "retry" },
+    };
+    const received: string[] = [];
+    let resolveProcessed: (() => void) | undefined;
+    const processed = new Promise<void>((resolve) => {
+      resolveProcessed = resolve;
+    });
+    let redeliveryTimeout: ReturnType<typeof setTimeout> | undefined;
+    const unsubscribe = await messageBus.subscribe<TestMessagePayload>({
+      queueName: "rabbitmq-message-bus-redelivery-test",
+      routingKey,
+      parsePayload: parseTestMessagePayload,
+      onMessage: async (incomingMessage, acknowledgement) => {
+        received.push(incomingMessage.messageId);
+        if (received.length === 1) {
+          throw new Error("transient handler failure");
+        }
+        acknowledgement.ack();
+        resolveProcessed?.();
+      },
+    });
+
+    try {
+      await messageBus.publish(routingKey, message);
+      await Promise.race([
+        processed,
+        new Promise<never>((_, reject) => {
+          redeliveryTimeout = setTimeout(
+            () => reject(new Error("Message was not redelivered")),
+            DELIVERY_TIMEOUT,
+          );
+        }),
+      ]);
+    } finally {
+      if (redeliveryTimeout) {
+        clearTimeout(redeliveryTimeout);
+      }
+      await unsubscribe();
+    }
+
+    expect(received).toEqual([message.messageId, message.messageId]);
+  }, TEST_TIMEOUT);
+
+  it("discards an invalid payload and continues with the next message", async () => {
+    if (!messageBus) {
+      throw new Error("RabbitMQ message bus was not initialized");
+    }
+
+    const routingKey = executionRoutingKey("project-invalid", "queue-invalid");
+    let parseAttempts = 0;
+    const handled: string[] = [];
+    let resolveProcessed: (() => void) | undefined;
+    const processed = new Promise<void>((resolve) => {
+      resolveProcessed = resolve;
+    });
+    const unsubscribe = await messageBus.subscribe<TestMessagePayload>({
+      queueName: "rabbitmq-message-bus-invalid-payload-test",
+      routingKey,
+      parsePayload: (payload) => {
+        parseAttempts += 1;
+        return parseTestMessagePayload(payload);
+      },
+      onMessage: async (message, acknowledgement) => {
+        handled.push(message.messageId);
+        acknowledgement.ack();
+        resolveProcessed?.();
+      },
+    });
+
+    try {
+      await messageBus.publish(routingKey, {
+        messageId: "message-invalid-1",
+        messageType: "test.message",
+        version: 1,
+        occurredAt: "2026-08-24T12:00:00.000Z",
+        correlationId: "correlation-invalid-1",
+        payload: { value: 1 },
+      });
+      await messageBus.publish(routingKey, {
+        messageId: "message-valid-after-invalid-1",
+        messageType: "test.message",
+        version: 1,
+        occurredAt: "2026-08-24T12:00:01.000Z",
+        correlationId: "correlation-invalid-1",
+        payload: { value: "valid" },
+      });
+      await processed;
+    } finally {
+      await unsubscribe();
+    }
+
+    expect(parseAttempts).toBe(2);
+    expect(handled).toEqual(["message-valid-after-invalid-1"]);
+  }, TEST_TIMEOUT);
+
+  it("allows a classified handler conflict to be discarded", async () => {
+    if (!messageBus) {
+      throw new Error("RabbitMQ message bus was not initialized");
+    }
+
+    const routingKey = executionRoutingKey("project-conflict", "queue-conflict");
+    const terminalConflict = new Error("EXECUTION_ALREADY_TERMINAL");
+    let attempts = 0;
+    let resolveDelivered: (() => void) | undefined;
+    const delivered = new Promise<void>((resolve) => {
+      resolveDelivered = resolve;
+    });
+    const unsubscribe = await messageBus.subscribe<TestMessagePayload>({
+      queueName: "rabbitmq-message-bus-conflict-test",
+      routingKey,
+      parsePayload: parseTestMessagePayload,
+      classifyError: (error) => error === terminalConflict ? "discard" : "requeue",
+      onMessage: async () => {
+        attempts += 1;
+        resolveDelivered?.();
+        throw terminalConflict;
+      },
+    });
+
+    try {
+      await messageBus.publish(routingKey, {
+        messageId: "message-conflict-1",
+        messageType: "test.message",
+        version: 1,
+        occurredAt: "2026-08-24T12:00:00.000Z",
+        correlationId: "correlation-conflict-1",
+        payload: { value: "conflict" },
+      });
+      await delivered;
+      await new Promise<void>((resolve) => setTimeout(resolve, 250));
+    } finally {
+      await unsubscribe();
+    }
+
+    expect(attempts).toBe(1);
   }, TEST_TIMEOUT);
 });

@@ -43,6 +43,7 @@ import { handleExecutionStarted } from "./executions/application/handle-executio
 import { handleExecutionSucceeded } from "./executions/application/handle-execution-succeeded.js";
 import { handleExecutionFailed } from "./executions/application/handle-execution-failed.js";
 import { handleExecutionCancelled } from "./executions/application/handle-execution-cancelled.js";
+import { classifyExecutionMessageError } from "./executions/application/execution-message-error-policy.js";
 import { messagingInboxMigration } from "./shared/inbox/messaging-inbox-migration.js";
 import { processInboxMessage } from "./shared/inbox/process-inbox-message.js";
 import { jobRetryLifecycleMigration } from "./jobs/infrastructure/job-retry-lifecycle-migration.js";
@@ -194,6 +195,7 @@ const unsubscribeExecutionSucceeded = await messageBus.subscribe({
   queueName: "control-plane.execution-succeeded",
   routingKey: "project.*.execution.succeeded",
   parsePayload: (payload) => executionSucceededPayloadSchema.parse(payload),
+  classifyError: classifyExecutionMessageError,
   onMessage: async (message, acknowledgement) => {
     const parsedMessage = executionSucceededSchema.parse(message);
     await processInboxMessage({
@@ -215,6 +217,7 @@ const unsubscribeExecutionFailed = await messageBus.subscribe({
   queueName: "control-plane.execution-failed",
   routingKey: "project.*.execution.failed",
   parsePayload: (payload) => executionFailedPayloadSchema.parse(payload),
+  classifyError: classifyExecutionMessageError,
   onMessage: async (message, acknowledgement) => {
     const parsedMessage = executionFailedSchema.parse(message);
     await processInboxMessage({
@@ -237,6 +240,7 @@ const unsubscribeExecutionCancelled = await messageBus.subscribe({
   queueName: "control-plane.execution-cancelled",
   routingKey: "project.*.execution.cancelled",
   parsePayload: (payload) => executionCancelledPayloadSchema.parse(payload),
+  classifyError: classifyExecutionMessageError,
   onMessage: async (message, acknowledgement) => {
     const parsedMessage = executionCancelledSchema.parse(message);
     await processInboxMessage({

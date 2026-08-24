@@ -26,6 +26,7 @@ type StoredSubscription = Readonly<{
   queueName: string;
   routingKey: string;
   parsePayload: (payload: unknown) => unknown;
+  classifyError?: (error: unknown) => "discard" | "requeue";
   onMessage: (
     message: MessageEnvelope<unknown, string>,
     acknowledgement: MessageAcknowledgement,
@@ -88,6 +89,7 @@ export class RabbitMqMessageBus implements MessageBus {
       queueName: subscription.queueName,
       routingKey: subscription.routingKey,
       parsePayload: subscription.parsePayload,
+      classifyError: subscription.classifyError,
       onMessage: async (message, acknowledgement) => subscription.onMessage(
         message as MessageEnvelope<TPayload, string>,
         acknowledgement,
@@ -289,6 +291,14 @@ export class RabbitMqMessageBus implements MessageBus {
     }
 
     let settled = false;
+    const reject = (requeue: boolean): void => {
+      if (settled || activeConnection.failure) {
+        return;
+      }
+
+      activeConnection.channel.nack(delivery, false, requeue);
+      settled = true;
+    };
     const acknowledgement: MessageAcknowledgement = {
       ack: () => {
         if (settled || activeConnection.failure) {
@@ -298,27 +308,27 @@ export class RabbitMqMessageBus implements MessageBus {
         activeConnection.channel.ack(delivery);
         settled = true;
       },
-      nack: () => {
-        if (settled || activeConnection.failure) {
-          return;
-        }
-
-        activeConnection.channel.nack(delivery, false, false);
-        settled = true;
-      },
+      nack: () => reject(false),
     };
 
+    let message: MessageEnvelope<unknown, string>;
     try {
       const decodedMessage = unknownMessageEnvelopeSchema.parse(
         JSON.parse(delivery.content.toString()),
       ) as MessageEnvelope<unknown, string>;
-      const message: MessageEnvelope<unknown, string> = {
+      message = {
         ...decodedMessage,
         payload: subscription.parsePayload(decodedMessage.payload),
       };
-      await subscription.onMessage(message, acknowledgement);
     } catch {
-      acknowledgement.nack();
+      reject(false);
+      return;
+    }
+
+    try {
+      await subscription.onMessage(message, acknowledgement);
+    } catch (error) {
+      reject((subscription.classifyError?.(error) ?? "requeue") === "requeue");
     }
   }
 }

@@ -19,6 +19,7 @@ import { buildApp } from "../../apps/control-plane/src/app.js";
 import { createExecutionCoordinator } from "../../apps/control-plane/src/executions/application/execution-coordinator.js";
 import { handleExecutionFailed } from "../../apps/control-plane/src/executions/application/handle-execution-failed.js";
 import { handleExecutionCancelled } from "../../apps/control-plane/src/executions/application/handle-execution-cancelled.js";
+import { classifyExecutionMessageError } from "../../apps/control-plane/src/executions/application/execution-message-error-policy.js";
 import { handleExecutionStarted } from "../../apps/control-plane/src/executions/application/handle-execution-started.js";
 import { handleExecutionSucceeded } from "../../apps/control-plane/src/executions/application/handle-execution-succeeded.js";
 import { executionCompletionMigration } from "../../apps/control-plane/src/executions/infrastructure/execution-completion-migration.js";
@@ -75,6 +76,7 @@ type ExecutionResponse = Readonly<{
   workerId: string | null;
   status: string;
   result: unknown;
+  finishedAt: string | null;
 }>;
 
 type WorkerRow = Readonly<{
@@ -121,8 +123,10 @@ const waitForExecution = async (
   app: ReturnType<typeof buildApp>,
   projectId: string,
   jobId: string,
-  jobStatus: "succeeded" | "dead",
-  executionStatus: "succeeded" | "failed" = jobStatus === "succeeded" ? "succeeded" : "failed",
+  jobStatus: "succeeded" | "dead" | "cancelled",
+  executionStatus: "succeeded" | "failed" | "cancelled" = jobStatus === "succeeded"
+    ? "succeeded"
+    : jobStatus === "dead" ? "failed" : "cancelled",
 ): Promise<Readonly<{ job: JobResponse; execution: ExecutionResponse }>> =>
   waitFor(async () => {
     const jobResponse = await app.inject({ method: "GET", url: `/api/v1/projects/${projectId}/jobs/${jobId}` });
@@ -140,6 +144,7 @@ const waitForExecution = async (
 const createProjectQueueAndWorker = async (
   fixture: DistributedFixture,
   slug: string,
+  configureRegistry?: (registry: HandlerRegistry) => void,
 ): Promise<Readonly<{ projectId: string; workerId: string; worker: WorkerRuntime }>> => {
   const projectResponse = await fixture.app.inject({ method: "POST", url: "/api/v1/projects", payload: { slug } });
   expect(projectResponse.statusCode).toBe(201);
@@ -163,6 +168,7 @@ const createProjectQueueAndWorker = async (
   const registry = new HandlerRegistry();
   registry.register("demo.echo", handlers.echo);
   registry.register("demo.fail", handlers.fail);
+  configureRegistry?.(registry);
   const worker = new WorkerRuntime({
     workerId,
     projectId: project.id,
@@ -179,7 +185,7 @@ const createProjectQueueAndWorker = async (
     project_id: project.id,
     name: "e2e-worker",
     queues: ["default"],
-    capabilities: ["demo.echo", "demo.fail"],
+    capabilities: registry.capabilities,
   });
 
   return { projectId: project.id, workerId, worker };
@@ -283,6 +289,7 @@ describeDocker("Distributed execution E2E (requires Docker: PostgreSQL + RabbitM
         queueName: "control-plane.execution-succeeded",
         routingKey: "project.*.execution.succeeded",
         parsePayload: (payload) => executionSucceededPayloadSchema.parse(payload),
+        classifyError: classifyExecutionMessageError,
         onMessage: async (message, acknowledgement) => {
           const parsedMessage = executionSucceededSchema.parse(message);
           await processInboxMessage({
@@ -304,6 +311,7 @@ describeDocker("Distributed execution E2E (requires Docker: PostgreSQL + RabbitM
         queueName: "control-plane.execution-failed",
         routingKey: "project.*.execution.failed",
         parsePayload: (payload) => executionFailedPayloadSchema.parse(payload),
+        classifyError: classifyExecutionMessageError,
         onMessage: async (message, acknowledgement) => {
           const parsedMessage = executionFailedSchema.parse(message);
           await processInboxMessage({
@@ -326,6 +334,7 @@ describeDocker("Distributed execution E2E (requires Docker: PostgreSQL + RabbitM
         queueName: "control-plane.execution-cancelled",
         routingKey: "project.*.execution.cancelled",
         parsePayload: (payload) => executionCancelledPayloadSchema.parse(payload),
+        classifyError: classifyExecutionMessageError,
         onMessage: async (message, acknowledgement) => {
           const parsedMessage = executionCancelledSchema.parse(message);
           await processInboxMessage({
@@ -349,6 +358,8 @@ describeDocker("Distributed execution E2E (requires Docker: PostgreSQL + RabbitM
       queueRepository,
       jobRepository,
       executionRepository,
+      outboxRepository,
+      outboxService,
       executionCoordinator: createExecutionCoordinator({
         jobRepository,
         executionRepository,
@@ -429,6 +440,76 @@ describeDocker("Distributed execution E2E (requires Docker: PostgreSQL + RabbitM
 
       expect(completed.job).toMatchObject({ id: job.id, status: "dead" });
       expect(completed.execution).toMatchObject({ jobId: job.id, status: "failed" });
+    } finally {
+      await worker.shutdown();
+    }
+  }, TEST_TIMEOUT);
+
+  it("cancels a cooperative running execution end to end", async () => {
+    if (!fixture) {
+      throw new Error("Distributed fixture was not initialized");
+    }
+
+    let resolveHandlerStarted: (() => void) | undefined;
+    const handlerStarted = new Promise<void>((resolve) => {
+      resolveHandlerStarted = resolve;
+    });
+    const { projectId, worker } = await createProjectQueueAndWorker(
+      fixture,
+      "distributed-cancellation",
+      (registry) => registry.register("demo.cancel", async (_, context) => {
+        resolveHandlerStarted?.();
+        await new Promise<void>((resolve) => {
+          if (context.signal.aborted) {
+            resolve();
+            return;
+          }
+          context.signal.addEventListener("abort", () => resolve(), { once: true });
+        });
+        context.throwIfCancelled();
+        return null;
+      }),
+    );
+
+    try {
+      const submitted = await fixture.app.inject({
+        method: "POST",
+        url: `/api/v1/projects/${projectId}/jobs`,
+        headers: { "idempotency-key": "distributed-cancellation" },
+        payload: { type: "demo.cancel", queue: "default", payload: null },
+      });
+      const job = submitted.json<JobResponse>();
+      expect(submitted.statusCode).toBe(201);
+      await handlerStarted;
+      await waitFor(async () => {
+        const response = await fixture.app.inject({
+          method: "GET",
+          url: `/api/v1/projects/${projectId}/jobs/${job.id}`,
+        });
+        const currentJob = response.json<JobResponse>();
+        return currentJob.status === "running" ? currentJob : undefined;
+      }, "running job before cancellation");
+
+      const cancellation = await fixture.app.inject({
+        method: "POST",
+        url: `/api/v1/projects/${projectId}/jobs/${job.id}/cancel`,
+      });
+      expect(cancellation.statusCode).toBe(200);
+      expect(cancellation.json()).toEqual({ id: job.id, status: "cancelling" });
+
+      const completed = await waitForExecution(fixture.app, projectId, job.id, "cancelled", "cancelled");
+      const executions = (await fixture.app.inject({
+        method: "GET",
+        url: `/api/v1/projects/${projectId}/jobs/${job.id}/executions`,
+      })).json<readonly ExecutionResponse[]>();
+
+      expect(completed.job).toMatchObject({ id: job.id, status: "cancelled" });
+      expect(completed.execution).toMatchObject({
+        jobId: job.id,
+        status: "cancelled",
+        finishedAt: expect.any(String),
+      });
+      expect(executions).toHaveLength(1);
     } finally {
       await worker.shutdown();
     }

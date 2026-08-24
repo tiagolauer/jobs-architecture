@@ -14,6 +14,7 @@ export type Subscription<TPayload = unknown> = Readonly<{
     autoDelete: boolean;
   }>;
   parsePayload: (payload: unknown) => TPayload;
+  classifyError?: (error: unknown) => "discard" | "requeue";
   onMessage: (message: MessageEnvelope<TPayload, string>, acknowledgement: MessageAcknowledgement) => Promise<void>;
 }>;
 
