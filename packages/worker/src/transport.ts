@@ -73,7 +73,7 @@ export class RabbitMqWorkerTransport implements WorkerTransport {
   async subscribe<TPayload>(subscription: Subscription<TPayload>): Promise<() => Promise<void>> {
     const activeConnection = await this.requireConnection();
     const { channel } = activeConnection;
-    await channel.assertQueue(subscription.queueName, { durable: true });
+    await channel.assertQueue(subscription.queueName, subscription.queueOptions ?? { durable: true });
     await channel.bindQueue(subscription.queueName, EXECUTIONS_EXCHANGE, subscription.routingKey);
     const { consumerTag } = await channel.consume(subscription.queueName, (message) => {
       void this.consume(message, subscription, activeConnection);

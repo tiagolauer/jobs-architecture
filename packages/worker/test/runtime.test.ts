@@ -19,6 +19,9 @@ class InMemoryWorkerTransport implements WorkerTransport {
   readonly acknowledgements: string[] = [];
   readonly published: Array<Readonly<{ routingKey: string; message: MessageEnvelope<unknown, string> }>> = [];
   readonly publishAttempts: Array<Readonly<{ routingKey: string; message: MessageEnvelope<unknown, string> }>> = [];
+  readonly subscribed: Subscription<unknown>[] = [];
+  readonly unsubscribedRoutingKeys: string[] = [];
+  executionStartedPublishGate: Readonly<{ entered: () => void; release: Promise<void> }> | undefined;
   private readonly subscriptions = new Map<string, Subscription<unknown>>();
 
   constructor(private terminalFailuresRemaining = 0) {}
@@ -28,6 +31,10 @@ class InMemoryWorkerTransport implements WorkerTransport {
   }
 
   async publish<TPayload>(routingKey: string, message: MessageEnvelope<TPayload, string>): Promise<void> {
+    if (message.messageType === "execution.started" && this.executionStartedPublishGate) {
+      this.executionStartedPublishGate.entered();
+      await this.executionStartedPublishGate.release;
+    }
     this.publishAttempts.push({ routingKey, message });
     if (
       this.terminalFailuresRemaining > 0
@@ -40,10 +47,13 @@ class InMemoryWorkerTransport implements WorkerTransport {
   }
 
   async subscribe<TPayload>(subscription: Subscription<TPayload>): Promise<() => Promise<void>> {
-    this.subscriptions.set(subscription.routingKey, subscription as unknown as Subscription<unknown>);
+    const storedSubscription = subscription as unknown as Subscription<unknown>;
+    this.subscriptions.set(subscription.routingKey, storedSubscription);
+    this.subscribed.push(storedSubscription);
 
     return async () => {
       this.unsubscribed = true;
+      this.unsubscribedRoutingKeys.push(subscription.routingKey);
     };
   }
 
@@ -145,6 +155,26 @@ describe("worker runtime", () => {
       capabilities: ["email.send"],
       runtimeVersion: process.version,
     });
+  });
+
+  it("uses an ephemeral cancellation queue without changing execution queue defaults", async () => {
+    const transport = new InMemoryWorkerTransport();
+    const worker = createWorker({
+      projectId: "prj_example",
+      name: "email-worker",
+      queues: ["emails"],
+      transport,
+    });
+
+    await worker.start();
+    await worker.shutdown();
+
+    const cancellation = transport.subscribed.find(({ routingKey }) =>
+      routingKey.endsWith(".execution.cancel.requested")
+    );
+    const execution = transport.subscribed.find(({ routingKey }) => routingKey.includes(".queue."));
+    expect(cancellation?.queueOptions).toEqual({ durable: false, exclusive: true, autoDelete: true });
+    expect(execution?.queueOptions).toBeUndefined();
   });
 
   it("registers, executes a handler with its execution context, reports success, and shuts down", async () => {
@@ -334,6 +364,56 @@ describe("worker runtime", () => {
       "worker.registered",
       "execution.started",
     ]);
+  });
+
+  it("does not invoke the handler when cancellation arrives while execution.started is publishing", async () => {
+    const transport = new InMemoryWorkerTransport();
+    let resolvePublishEntered: (() => void) | undefined;
+    let releaseStartedPublish: (() => void) | undefined;
+    const publishEntered = new Promise<void>((resolve) => {
+      resolvePublishEntered = resolve;
+    });
+    const startedPublishReleased = new Promise<void>((resolve) => {
+      releaseStartedPublish = resolve;
+    });
+    transport.executionStartedPublishGate = {
+      entered: () => resolvePublishEntered?.(),
+      release: startedPublishReleased,
+    };
+    let handlerCalls = 0;
+    const worker = createWorker({
+      projectId: "prj_example",
+      name: "email-worker",
+      queues: ["emails"],
+      transport,
+    });
+
+    worker.handle("email.send", async () => {
+      handlerCalls += 1;
+      return null;
+    });
+    await worker.start();
+    const delivery = transport.deliver(requestedExecution);
+
+    try {
+      await publishEntered;
+      const workerId = workerRegisteredPayloadSchema.parse(transport.published[0]?.message.payload).workerId;
+      await transport.deliverCancellation({
+        executionId: requestedExecution.executionId,
+        jobId: requestedExecution.jobId,
+        workerId,
+        reason: "user_requested",
+      } satisfies ExecutionCancelRequestedPayload);
+    } finally {
+      releaseStartedPublish?.();
+      await delivery;
+      await worker.shutdown();
+    }
+
+    expect(handlerCalls).toBe(0);
+    expect(transport.published.some(({ message }) =>
+      message.messageType === "execution.failed" || message.messageType === "execution.succeeded"
+    )).toBe(false);
   });
 
   it("aborts every concurrent duplicate handler for the same execution", async () => {
@@ -758,6 +838,47 @@ describe("worker runtime", () => {
       await worker.shutdown();
       vi.useRealTimers();
     }
+  });
+
+  it("keeps cancellation consumption active while draining", async () => {
+    const transport = new InMemoryWorkerTransport();
+    let resolveStarted: (() => void) | undefined;
+    const started = new Promise<void>((resolve) => {
+      resolveStarted = resolve;
+    });
+    const worker = createWorker({
+      projectId: "prj_example",
+      name: "email-worker",
+      queues: ["emails"],
+      transport,
+      gracePeriodMs: 100,
+    });
+
+    worker.handle("email.send", async (_, context) => {
+      resolveStarted?.();
+      await new Promise<void>((resolve) => context.signal.addEventListener("abort", () => resolve(), { once: true }));
+      return null;
+    });
+    await worker.start();
+    const delivery = transport.deliver(requestedExecution);
+    await started;
+    const workerId = workerRegisteredPayloadSchema.parse(transport.published[0]?.message.payload).workerId;
+    const cancellationRoutingKey = `project.prj_example.worker.${workerId}.execution.cancel.requested`;
+    const shutdown = worker.shutdown();
+    const earlyUnsubscriptions = [...transport.unsubscribedRoutingKeys];
+
+    await transport.deliverCancellation({
+      executionId: requestedExecution.executionId,
+      jobId: requestedExecution.jobId,
+      workerId,
+      reason: "user_requested",
+    } satisfies ExecutionCancelRequestedPayload);
+    await delivery;
+    await shutdown;
+
+    expect(earlyUnsubscriptions).toContain("project.prj_example.queue.emails");
+    expect(earlyUnsubscriptions).not.toContain(cancellationRoutingKey);
+    expect(transport.unsubscribedRoutingKeys.at(-1)).toBe(cancellationRoutingKey);
   });
 
   it("forces shutdown after the grace period without terminating the host process", async () => {

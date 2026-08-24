@@ -75,7 +75,7 @@ const defaultSleep = async (delayMs: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, delayMs));
 
 export class WorkerRuntime {
-  private readonly unsubscribeHandlers: Array<() => Promise<void>> = [];
+  private readonly executionUnsubscribeHandlers: Array<() => Promise<void>> = [];
   private readonly activeExecutions = new Map<string, ActiveExecution>();
   private readonly executionControllers = new Map<string, Set<AbortController>>();
   private readonly activeTasks = new Set<Promise<void>>();
@@ -90,6 +90,7 @@ export class WorkerRuntime {
   private activeHeartbeat: Promise<void> | undefined;
   private shutdownController = new AbortController();
   private shutdownPromise: Promise<void> | undefined;
+  private cancellationUnsubscribeHandler: (() => Promise<void>) | undefined;
   private signalHandlerInstalled = false;
 
   constructor(private readonly options: WorkerRuntimeOptions) {
@@ -126,6 +127,7 @@ export class WorkerRuntime {
       const unsubscribeCancellation = await this.options.transport.subscribe<ExecutionCancelRequestedPayload>({
         queueName: workerCancellationQueueName(this.options.projectId, this.options.workerId),
         routingKey: executionCancellationRoutingKey(this.options.projectId, this.options.workerId),
+        queueOptions: { durable: false, exclusive: true, autoDelete: true },
         parsePayload: (payload) => executionCancelRequestedPayloadSchema.parse(payload),
         onMessage: async (message, acknowledgement) => {
           if (message.messageType !== "execution.cancel.requested") {
@@ -135,7 +137,7 @@ export class WorkerRuntime {
           await this.cancel(message.payload, acknowledgement);
         },
       });
-      this.unsubscribeHandlers.push(unsubscribeCancellation);
+      this.cancellationUnsubscribeHandler = unsubscribeCancellation;
 
       for (const queue of this.options.queues) {
         const unsubscribe = await this.options.transport.subscribe<ExecutionRequestedPayload>({
@@ -144,7 +146,7 @@ export class WorkerRuntime {
           parsePayload: (payload) => executionRequestedPayloadSchema.parse(payload),
           onMessage: async (message, acknowledgement) => this.accept(message.payload, acknowledgement),
         });
-        this.unsubscribeHandlers.push(unsubscribe);
+        this.executionUnsubscribeHandlers.push(unsubscribe);
       }
 
       this.installSignalHandler();
@@ -180,13 +182,21 @@ export class WorkerRuntime {
   private async drain(): Promise<void> {
     this.stateValue = "DRAINING";
     this.removeSignalHandler();
-    const unsubscribeHandlers = this.unsubscribeHandlers.splice(0);
-    const cancellationResults = await Promise.allSettled(unsubscribeHandlers.map(async (unsubscribe) => unsubscribe()));
+    const executionUnsubscribeHandlers = this.executionUnsubscribeHandlers.splice(0);
+    const executionUnsubscribeResults = await Promise.allSettled(
+      executionUnsubscribeHandlers.map(async (unsubscribe) => unsubscribe()),
+    );
     const drained = await this.waitForActiveTasks();
 
     if (!drained) {
       this.shutdownController.abort();
     }
+
+    const cancellationUnsubscribeHandler = this.cancellationUnsubscribeHandler;
+    this.cancellationUnsubscribeHandler = undefined;
+    const cancellationUnsubscribeResults = cancellationUnsubscribeHandler
+      ? await Promise.allSettled([cancellationUnsubscribeHandler()])
+      : [];
 
     this.stopHeartbeat();
     this.stateValue = "STOPPED";
@@ -203,7 +213,7 @@ export class WorkerRuntime {
     }
     await this.activeHeartbeat;
 
-    const failures = [...cancellationResults, closeResult]
+    const failures = [...executionUnsubscribeResults, ...cancellationUnsubscribeResults, closeResult]
       .filter((result): result is PromiseRejectedResult => result.status === "rejected")
       .map((result) => result.reason);
     if (failures.length > 0) {
@@ -335,6 +345,10 @@ export class WorkerRuntime {
           return;
         }
         await this.reportFailure(request, error);
+        return;
+      }
+
+      if (controller.signal.aborted) {
         return;
       }
 

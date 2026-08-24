@@ -8,6 +8,11 @@ export type MessageAcknowledgement = Readonly<{
 export type Subscription<TPayload = unknown> = Readonly<{
   queueName: string;
   routingKey: string;
+  queueOptions?: Readonly<{
+    durable: boolean;
+    exclusive: boolean;
+    autoDelete: boolean;
+  }>;
   parsePayload: (payload: unknown) => TPayload;
   onMessage: (message: MessageEnvelope<TPayload, string>, acknowledgement: MessageAcknowledgement) => Promise<void>;
 }>;
