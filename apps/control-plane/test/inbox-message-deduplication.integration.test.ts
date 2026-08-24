@@ -385,6 +385,7 @@ describeDocker("inbox message deduplication", () => {
         status: ExecutionStatus.RUNNING,
       } as const;
       const completedAt = "2026-08-20T12:00:01.000Z";
+      const processedAt = "2026-08-24T11:00:00.000Z";
       const success: ExecutionSucceeded = {
         messageId: `msg_concurrent_success_${jobStatus}`,
         messageType: "execution.succeeded",
@@ -423,6 +424,7 @@ describeDocker("inbox message deduplication", () => {
             jobEventRepository,
             message: success,
             database: transaction,
+            now: () => new Date(processedAt),
           }),
         }),
         processInboxMessage({
@@ -436,6 +438,7 @@ describeDocker("inbox message deduplication", () => {
             queueLookup,
             message: failure,
             database: transaction,
+            now: () => new Date(processedAt),
           }),
         }),
       ]);
@@ -453,6 +456,7 @@ describeDocker("inbox message deduplication", () => {
       const events = await jobEventRepository.listByJob(project.id, job.id);
       expect(events.filter(({ type }) => type === JobEventType.EXECUTION_TERMINAL_CONFLICT)).toEqual([
         expect.objectContaining({
+          occurredAt: processedAt,
           metadata: {
             currentStatus: persistedExecution?.status,
             requestedStatus: persistedExecution?.status === ExecutionStatus.FAILED
@@ -461,6 +465,7 @@ describeDocker("inbox message deduplication", () => {
             messageId: persistedExecution?.status === ExecutionStatus.FAILED
               ? success.messageId
               : failure.messageId,
+            originalOccurredAt: completedAt,
           },
         }),
       ]);
@@ -641,6 +646,7 @@ describeDocker("inbox message deduplication", () => {
       ...createExecution({ jobId: job.id }),
       status: ExecutionStatus.RUNNING,
     } as const;
+    const processedAt = "2026-08-24T12:00:00.000Z";
     const success: ExecutionSucceeded = {
       messageId: `msg_terminal_race_success_${first}`,
       messageType: "execution.succeeded",
@@ -674,6 +680,7 @@ describeDocker("inbox message deduplication", () => {
         jobEventRepository,
         message: success,
         database: transaction,
+        now: () => new Date(processedAt),
       }),
     });
     const deliverCancellation = () => processInboxMessage({
@@ -686,6 +693,7 @@ describeDocker("inbox message deduplication", () => {
         jobEventRepository,
         message: cancellation,
         database: transaction,
+        now: () => new Date(processedAt),
       }),
     });
 
@@ -704,14 +712,133 @@ describeDocker("inbox message deduplication", () => {
     });
     await expect(jobRepository.findByJobId(job.id)).resolves.toMatchObject({ status: expectedJobStatus });
     const events = await jobEventRepository.listByJob(project.id, job.id);
-    expect(events).toContainEqual(expect.objectContaining({
-      type: JobEventType.EXECUTION_TERMINAL_CONFLICT,
-      metadata: {
-        currentStatus: expectedExecutionStatus,
-        requestedStatus,
-        messageId: first === "success" ? cancellation.messageId : success.messageId,
+    expect(events).toHaveLength(first === "success" ? 2 : 1);
+    expect(events.filter(({ type }) => type === JobEventType.EXECUTION_TERMINAL_CONFLICT)).toEqual([
+      expect.objectContaining({
+        type: JobEventType.EXECUTION_TERMINAL_CONFLICT,
+        occurredAt: processedAt,
+        metadata: {
+          currentStatus: expectedExecutionStatus,
+          requestedStatus,
+          messageId: first === "success" ? cancellation.messageId : success.messageId,
+          originalOccurredAt: first === "success" ? cancellation.occurredAt : success.occurredAt,
+        },
+      }),
+    ]);
+    const { rows } = await database.query<Readonly<{ message_id: string; processed_at: Date | null }>>(
+      `SELECT message_id, processed_at FROM messaging_inbox
+      WHERE message_id = ANY($1::text[])
+      ORDER BY message_id`,
+      [[success.messageId, cancellation.messageId]],
+    );
+    expect(rows).toHaveLength(2);
+    expect(rows.every((row) => row.processed_at !== null)).toBe(true);
+  }, TEST_TIMEOUT);
+
+  it("serializes concurrent success and cancellation through the inbox", async () => {
+    if (!database || !projectRepository || !queueRepository || !jobRepository || !executionRepository || !jobEventRepository) {
+      throw new Error("Concurrent cancellation race dependencies were not initialized");
+    }
+
+    const project = createProject({ slug: "terminal-race-concurrent" });
+    const queue = createQueue({
+      projectId: project.id,
+      name: "terminal-race-concurrent",
+      concurrency: 2,
+      maxAttempts: 1,
+      timeoutMs: 1_000,
+      retryPolicy: { strategy: "fixed", baseDelayMs: 0 },
+      enabled: true,
+    });
+    const job = {
+      ...createJob({ projectId: project.id, queueId: queue.id, payload: {} }),
+      status: JobStatus.CANCELLING,
+    } as const;
+    const execution = {
+      ...createExecution({ jobId: job.id }),
+      status: ExecutionStatus.RUNNING,
+    } as const;
+    const processedAt = "2026-08-24T12:01:00.000Z";
+    const success: ExecutionSucceeded = {
+      messageId: "msg_terminal_race_concurrent_success",
+      messageType: "execution.succeeded",
+      version: 1,
+      occurredAt: "2026-08-20T12:01:01.000Z",
+      correlationId: job.id,
+      payload: {
+        executionId: execution.id,
+        completedAt: "2026-08-20T12:01:01.000Z",
+        result: { delivered: true },
       },
-    }));
+    };
+    const cancellation: ExecutionCancelled = {
+      messageId: "msg_terminal_race_concurrent_cancelled",
+      messageType: "execution.cancelled",
+      version: 1,
+      occurredAt: "2026-08-20T12:01:02.000Z",
+      correlationId: job.id,
+      payload: {
+        executionId: execution.id,
+        completedAt: "2026-08-20T12:01:02.000Z",
+      },
+    };
+    const deliverSuccess = () => processInboxMessage({
+      database,
+      messageId: success.messageId,
+      messageType: success.messageType,
+      handler: (transaction) => handleExecutionSucceeded({
+        executionRepository,
+        jobRepository,
+        jobEventRepository,
+        message: success,
+        database: transaction,
+        now: () => new Date(processedAt),
+      }),
+    });
+    const deliverCancellation = () => processInboxMessage({
+      database,
+      messageId: cancellation.messageId,
+      messageType: cancellation.messageType,
+      handler: (transaction) => handleExecutionCancelled({
+        executionRepository,
+        jobRepository,
+        jobEventRepository,
+        message: cancellation,
+        database: transaction,
+        now: () => new Date(processedAt),
+      }),
+    });
+
+    await projectRepository.create(project);
+    await queueRepository.create(queue);
+    await jobRepository.create(job);
+    await executionRepository.create(execution);
+
+    const outcomes = await Promise.allSettled([deliverSuccess(), deliverCancellation()]);
+    expect(outcomes).toEqual([
+      { status: "fulfilled", value: true },
+      { status: "fulfilled", value: true },
+    ]);
+
+    const persistedExecution = await executionRepository.findById(execution.id);
+    const persistedJob = await jobRepository.findByJobId(job.id);
+    expect([ExecutionStatus.SUCCEEDED, ExecutionStatus.CANCELLED]).toContain(persistedExecution?.status);
+    expect(persistedJob?.status).toBe(
+      persistedExecution?.status === ExecutionStatus.SUCCEEDED ? JobStatus.SUCCEEDED : JobStatus.CANCELLED,
+    );
+    const successWon = persistedExecution?.status === ExecutionStatus.SUCCEEDED;
+    const events = await jobEventRepository.listByJob(project.id, job.id);
+    expect(events.filter(({ type }) => type === JobEventType.EXECUTION_TERMINAL_CONFLICT)).toEqual([
+      expect.objectContaining({
+        occurredAt: processedAt,
+        metadata: {
+          currentStatus: persistedExecution?.status,
+          requestedStatus: successWon ? ExecutionStatus.CANCELLED : ExecutionStatus.SUCCEEDED,
+          messageId: successWon ? cancellation.messageId : success.messageId,
+          originalOccurredAt: successWon ? cancellation.occurredAt : success.occurredAt,
+        },
+      }),
+    ]);
     const { rows } = await database.query<Readonly<{ message_id: string; processed_at: Date | null }>>(
       `SELECT message_id, processed_at FROM messaging_inbox
       WHERE message_id = ANY($1::text[])

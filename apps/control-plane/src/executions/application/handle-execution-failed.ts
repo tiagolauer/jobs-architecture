@@ -9,6 +9,7 @@ import type { ExecutionRepository } from "./execution-repository.js";
 import type { DatabaseSession } from "../../shared/database/types.js";
 import { classifyTerminalExecutionEvent } from "../domain/terminal-execution-event.js";
 import { applyJobRetryDecision } from "./apply-job-retry-decision.js";
+import { recordTerminalExecutionConflict } from "./record-terminal-execution-conflict.js";
 
 export type HandleExecutionFailedInput = Readonly<{
   executionRepository: ExecutionRepository;
@@ -57,18 +58,18 @@ export const handleExecutionFailed = async ({
   }
 
   if (disposition === "conflict") {
-    await jobEventRepository.create(createJobEvent({
+    await recordTerminalExecutionConflict({
+      jobEventRepository,
       projectId: job.projectId,
       jobId: job.id,
       executionId: execution.id,
-      type: JobEventType.EXECUTION_TERMINAL_CONFLICT,
-      metadata: {
-        currentStatus: execution.status,
-        requestedStatus: ExecutionStatus.FAILED,
-        messageId: message.messageId,
-      },
-      occurredAt: message.occurredAt,
-    }), database);
+      currentStatus: execution.status,
+      requestedStatus: ExecutionStatus.FAILED,
+      messageId: message.messageId,
+      originalOccurredAt: message.occurredAt,
+      processedAt: now(),
+      database,
+    });
     return;
   }
 

@@ -9,6 +9,7 @@ import { ExecutionStatus } from "../domain/execution-status.js";
 import type { ExecutionRepository } from "./execution-repository.js";
 import type { DatabaseSession } from "../../shared/database/types.js";
 import { classifyTerminalExecutionEvent } from "../domain/terminal-execution-event.js";
+import { recordTerminalExecutionConflict } from "./record-terminal-execution-conflict.js";
 
 export type HandleExecutionSucceededInput = Readonly<{
   executionRepository: ExecutionRepository;
@@ -16,6 +17,7 @@ export type HandleExecutionSucceededInput = Readonly<{
   jobEventRepository: JobEventRepository;
   message: ExecutionSucceeded;
   database?: DatabaseSession;
+  now?: () => Date;
 }>;
 
 export const handleExecutionSucceeded = async ({
@@ -24,6 +26,7 @@ export const handleExecutionSucceeded = async ({
   jobEventRepository,
   message,
   database,
+  now = () => new Date(),
 }: HandleExecutionSucceededInput): Promise<void> => {
   const execution = await executionRepository.findById(
     message.payload.executionId,
@@ -53,18 +56,18 @@ export const handleExecutionSucceeded = async ({
   }
 
   if (disposition === "conflict") {
-    await jobEventRepository.create(createJobEvent({
+    await recordTerminalExecutionConflict({
+      jobEventRepository,
       projectId: job.projectId,
       jobId: job.id,
       executionId: execution.id,
-      type: JobEventType.EXECUTION_TERMINAL_CONFLICT,
-      metadata: {
-        currentStatus: execution.status,
-        requestedStatus: ExecutionStatus.SUCCEEDED,
-        messageId: message.messageId,
-      },
-      occurredAt: message.occurredAt,
-    }), database);
+      currentStatus: execution.status,
+      requestedStatus: ExecutionStatus.SUCCEEDED,
+      messageId: message.messageId,
+      originalOccurredAt: message.occurredAt,
+      processedAt: now(),
+      database,
+    });
     return;
   }
 

@@ -66,6 +66,7 @@ class InMemoryJobRepository implements JobRepository {
 }
 
 const completedAt = "2026-08-20T12:00:02.000Z";
+const processedAt = "2026-08-24T12:00:00.000Z";
 
 const createCancelledMessage = (executionId: string, jobId: string): ExecutionCancelled => ({
   messageId: "msg_cancelled_001",
@@ -154,18 +155,21 @@ describe("handleExecutionCancelled", () => {
       jobRepository,
       jobEventRepository,
       message: success,
+      now: () => new Date(processedAt),
     })).resolves.toBeUndefined();
 
     expect(executionRepository.executions.get(execution.id)).toEqual(persistedExecution);
     expect(jobRepository.jobs.get(job.id)).toEqual(persistedJob);
-    expect(jobEventRepository.events).toContainEqual(expect.objectContaining({
+    expect(jobEventRepository.events).toEqual([expect.objectContaining({
       type: JobEventType.EXECUTION_TERMINAL_CONFLICT,
+      occurredAt: processedAt,
       metadata: {
         currentStatus: ExecutionStatus.CANCELLED,
         requestedStatus: ExecutionStatus.SUCCEEDED,
         messageId: success.messageId,
+        originalOccurredAt: success.occurredAt,
       },
-    }));
+    })]);
   });
 
   it("keeps success when cancellation arrives later and records the conflict", async () => {
@@ -193,17 +197,23 @@ describe("handleExecutionCancelled", () => {
       jobRepository,
       jobEventRepository,
       message: cancellation,
+      now: () => new Date(processedAt),
     })).resolves.toBeUndefined();
 
     expect(executionRepository.executions.get(execution.id)).toEqual(persistedExecution);
     expect(jobRepository.jobs.get(job.id)).toEqual(persistedJob);
-    expect(jobEventRepository.events).toContainEqual(expect.objectContaining({
-      type: JobEventType.EXECUTION_TERMINAL_CONFLICT,
-      metadata: {
-        currentStatus: ExecutionStatus.SUCCEEDED,
-        requestedStatus: ExecutionStatus.CANCELLED,
-        messageId: cancellation.messageId,
-      },
-    }));
+    expect(jobEventRepository.events).toHaveLength(2);
+    expect(jobEventRepository.events.filter(({ type }) => type === JobEventType.EXECUTION_TERMINAL_CONFLICT)).toEqual([
+      expect.objectContaining({
+        type: JobEventType.EXECUTION_TERMINAL_CONFLICT,
+        occurredAt: processedAt,
+        metadata: {
+          currentStatus: ExecutionStatus.SUCCEEDED,
+          requestedStatus: ExecutionStatus.CANCELLED,
+          messageId: cancellation.messageId,
+          originalOccurredAt: cancellation.occurredAt,
+        },
+      }),
+    ]);
   });
 });

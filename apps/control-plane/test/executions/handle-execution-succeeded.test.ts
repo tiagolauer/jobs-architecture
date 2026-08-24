@@ -71,6 +71,7 @@ class InMemoryJobRepository implements JobRepository {
 }
 
 const completedAt = "2026-08-15T12:00:01.000Z";
+const conflictProcessedAt = "2026-08-24T12:00:00.000Z";
 const queueLookup: QueueLookup = {
   getById: async () => undefined,
   getByName: async () => undefined,
@@ -178,6 +179,7 @@ describe("handleExecutionSucceeded", () => {
       jobRepository,
       jobEventRepository,
       message: conflict,
+      now: () => new Date(conflictProcessedAt),
     })).resolves.toBeUndefined();
 
     expect(executionRepository.executions.get(execution.id)).toEqual(persistedExecution);
@@ -186,10 +188,12 @@ describe("handleExecutionSucceeded", () => {
     expect(jobRepository.saveCount).toBe(1);
     expect(jobEventRepository.events).toContainEqual(expect.objectContaining({
       type: JobEventType.EXECUTION_TERMINAL_CONFLICT,
+      occurredAt: conflictProcessedAt,
       metadata: {
         currentStatus: ExecutionStatus.SUCCEEDED,
         requestedStatus: ExecutionStatus.SUCCEEDED,
         messageId: conflict.messageId,
+        originalOccurredAt: conflict.occurredAt,
       },
     }));
   });
@@ -226,6 +230,7 @@ describe("handleExecutionSucceeded", () => {
       jobEventRepository,
       queueLookup,
       message: failure,
+      now: () => new Date(conflictProcessedAt),
     })).resolves.toBeUndefined();
 
     expect(executionRepository.executions.get(execution.id)).toEqual(persistedExecution);
@@ -234,10 +239,12 @@ describe("handleExecutionSucceeded", () => {
     expect(jobRepository.saveCount).toBe(1);
     expect(jobEventRepository.events).toContainEqual(expect.objectContaining({
       type: JobEventType.EXECUTION_TERMINAL_CONFLICT,
+      occurredAt: conflictProcessedAt,
       metadata: {
         currentStatus: ExecutionStatus.SUCCEEDED,
         requestedStatus: ExecutionStatus.FAILED,
         messageId: failure.messageId,
+        originalOccurredAt: failure.occurredAt,
       },
     }));
   });
@@ -257,6 +264,7 @@ describe("handleExecutionSucceeded", () => {
       jobRepository,
       jobEventRepository,
       message,
+      now: () => new Date(conflictProcessedAt),
     })).resolves.toBeUndefined();
 
     expect(executionRepository.executions.get(execution.id)).toEqual(execution);
@@ -265,10 +273,12 @@ describe("handleExecutionSucceeded", () => {
     expect(jobRepository.saveCount).toBe(0);
     expect(jobEventRepository.events).toContainEqual(expect.objectContaining({
       type: JobEventType.EXECUTION_TERMINAL_CONFLICT,
+      occurredAt: conflictProcessedAt,
       metadata: {
         currentStatus: ExecutionStatus.ABANDONED,
         requestedStatus: ExecutionStatus.SUCCEEDED,
         messageId: message.messageId,
+        originalOccurredAt: message.occurredAt,
       },
     }));
   });

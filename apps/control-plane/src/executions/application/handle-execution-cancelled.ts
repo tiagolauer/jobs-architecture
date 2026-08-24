@@ -1,7 +1,6 @@
 import type { ExecutionCancelled } from "@jobs-architecture/protocol";
 import type { JobEventRepository } from "../../jobs/application/job-event-repository.js";
 import type { JobRepository } from "../../jobs/application/job-repository.js";
-import { createJobEvent, JobEventType } from "../../jobs/domain/job-event.js";
 import { transitionJob } from "../../jobs/domain/job-state-machine.js";
 import { JobStatus } from "../../jobs/domain/job-status.js";
 import type { DatabaseSession } from "../../shared/database/types.js";
@@ -9,6 +8,7 @@ import { transitionExecution } from "../domain/execution-state-machine.js";
 import { ExecutionStatus } from "../domain/execution-status.js";
 import { classifyTerminalExecutionEvent } from "../domain/terminal-execution-event.js";
 import type { ExecutionRepository } from "./execution-repository.js";
+import { recordTerminalExecutionConflict } from "./record-terminal-execution-conflict.js";
 
 export type HandleExecutionCancelledInput = Readonly<{
   executionRepository: ExecutionRepository;
@@ -16,6 +16,7 @@ export type HandleExecutionCancelledInput = Readonly<{
   jobEventRepository: JobEventRepository;
   message: ExecutionCancelled;
   database?: DatabaseSession;
+  now?: () => Date;
 }>;
 
 export const handleExecutionCancelled = async ({
@@ -24,6 +25,7 @@ export const handleExecutionCancelled = async ({
   jobEventRepository,
   message,
   database,
+  now = () => new Date(),
 }: HandleExecutionCancelledInput): Promise<void> => {
   const execution = await executionRepository.findById(
     message.payload.executionId,
@@ -53,18 +55,18 @@ export const handleExecutionCancelled = async ({
   }
 
   if (disposition === "conflict") {
-    await jobEventRepository.create(createJobEvent({
+    await recordTerminalExecutionConflict({
+      jobEventRepository,
       projectId: job.projectId,
       jobId: job.id,
       executionId: execution.id,
-      type: JobEventType.EXECUTION_TERMINAL_CONFLICT,
-      metadata: {
-        currentStatus: execution.status,
-        requestedStatus: ExecutionStatus.CANCELLED,
-        messageId: message.messageId,
-      },
-      occurredAt: message.occurredAt,
-    }), database);
+      currentStatus: execution.status,
+      requestedStatus: ExecutionStatus.CANCELLED,
+      messageId: message.messageId,
+      originalOccurredAt: message.occurredAt,
+      processedAt: now(),
+      database,
+    });
     return;
   }
 
