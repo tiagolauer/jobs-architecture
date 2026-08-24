@@ -137,6 +137,9 @@ export const parseProtocolMessage = (input: unknown) => {
   return protocolMessageSchema.safeParse(input);
 };
 
+export const isProtocolValidationError = (error: unknown): error is z.ZodError =>
+  error instanceof z.ZodError;
+
 export type ExecutionRequested = z.infer<typeof executionRequestedSchema>;
 export type ExecutionCancelRequested = z.infer<typeof executionCancelRequestedSchema>;
 export type ExecutionCancelled = z.infer<typeof executionCancelledSchema>;

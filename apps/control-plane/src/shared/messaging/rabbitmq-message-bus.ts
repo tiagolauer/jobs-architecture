@@ -1,5 +1,5 @@
 import { connect, type ChannelModel, type ConfirmChannel, type ConsumeMessage } from "amqplib";
-import { unknownMessageEnvelopeSchema } from "@jobs-architecture/protocol";
+import { isProtocolValidationError, unknownMessageEnvelopeSchema } from "@jobs-architecture/protocol";
 import type { MessageAcknowledgement, MessageEnvelope } from "@jobs-architecture/protocol";
 import type { MessageBus, Subscription } from "./message-bus.js";
 
@@ -328,7 +328,10 @@ export class RabbitMqMessageBus implements MessageBus {
     try {
       await subscription.onMessage(message, acknowledgement);
     } catch (error) {
-      reject((subscription.classifyError?.(error) ?? "requeue") === "requeue");
+      const disposition = isProtocolValidationError(error)
+        ? "discard"
+        : subscription.classifyError?.(error) ?? "requeue";
+      reject(disposition === "requeue");
     }
   }
 }

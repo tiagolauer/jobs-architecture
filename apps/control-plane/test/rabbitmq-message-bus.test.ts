@@ -1,6 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createTestRabbitMq } from "@jobs-architecture/testing";
-import type { MessageEnvelope } from "@jobs-architecture/protocol";
+import {
+  executionSucceededPayloadSchema,
+  executionSucceededSchema,
+  type MessageEnvelope,
+} from "@jobs-architecture/protocol";
 import {
   RabbitMqMessageBus,
   executionRoutingKey,
@@ -225,5 +229,81 @@ describe("RabbitMqMessageBus", () => {
     }
 
     expect(attempts).toBe(1);
+  }, TEST_TIMEOUT);
+
+  it("discards a messageType mismatch validated inside the consumer", async () => {
+    if (!messageBus) {
+      throw new Error("RabbitMQ message bus was not initialized");
+    }
+
+    const routingKey = executionRoutingKey("project-message-type", "queue-message-type");
+    const payload = {
+      executionId: "exe_message_type",
+      completedAt: "2026-08-24T12:00:00.000Z",
+      result: { delivered: true },
+    } as const;
+    const mismatchedMessage: MessageEnvelope<typeof payload, "execution.failed"> = {
+      messageId: "message-type-mismatch-1",
+      messageType: "execution.failed",
+      version: 1,
+      occurredAt: payload.completedAt,
+      correlationId: "job_message_type",
+      payload,
+    };
+    const validMessage: MessageEnvelope<typeof payload, "execution.succeeded"> = {
+      ...mismatchedMessage,
+      messageId: "message-type-valid-1",
+      messageType: "execution.succeeded",
+    };
+    let mismatchAttempts = 0;
+    const processed: string[] = [];
+    let resolveFirstMismatch: (() => void) | undefined;
+    let resolveValid: (() => void) | undefined;
+    const firstMismatch = new Promise<void>((resolve) => {
+      resolveFirstMismatch = resolve;
+    });
+    const validProcessed = new Promise<void>((resolve) => {
+      resolveValid = resolve;
+    });
+    const unsubscribe = await messageBus.subscribe({
+      queueName: "rabbitmq-message-bus-message-type-test",
+      routingKey,
+      parsePayload: (incomingPayload) => executionSucceededPayloadSchema.parse(incomingPayload),
+      onMessage: async (message, acknowledgement) => {
+        if (message.messageId === mismatchedMessage.messageId) {
+          mismatchAttempts += 1;
+          resolveFirstMismatch?.();
+        }
+        const parsedMessage = executionSucceededSchema.parse(message);
+        processed.push(parsedMessage.messageId);
+        acknowledgement.ack();
+        resolveValid?.();
+      },
+    });
+    let validTimeout: ReturnType<typeof setTimeout> | undefined;
+
+    try {
+      await messageBus.publish(routingKey, mismatchedMessage);
+      await firstMismatch;
+      await new Promise<void>((resolve) => setTimeout(resolve, 250));
+      await messageBus.publish(routingKey, validMessage);
+      await Promise.race([
+        validProcessed,
+        new Promise<never>((_, reject) => {
+          validTimeout = setTimeout(
+            () => reject(new Error("Valid message after mismatch was not processed")),
+            DELIVERY_TIMEOUT,
+          );
+        }),
+      ]);
+    } finally {
+      if (validTimeout) {
+        clearTimeout(validTimeout);
+      }
+      await unsubscribe();
+    }
+
+    expect(mismatchAttempts).toBe(1);
+    expect(processed).toEqual([validMessage.messageId]);
   }, TEST_TIMEOUT);
 });
