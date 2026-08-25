@@ -49,6 +49,7 @@ export type SubmitJobInput = Readonly<{
 const dispatchIfPending = async (
   job: Job,
   queue: Pick<Queue, "name" | "timeoutMs" | "status">,
+  queueLookup: QueueLookup,
   jobRepository: JobRepository,
   executionCoordinator: ExecutionCoordinator,
 ): Promise<DispatchIfPendingResult> => {
@@ -59,6 +60,23 @@ const dispatchIfPending = async (
   const dispatch = await executionCoordinator.dispatchJob(job);
 
   if (!dispatch.ok) {
+    const [persistedJob, persistedQueue] = await Promise.all([
+      jobRepository.findById(job.projectId, job.id),
+      queueLookup.getById(job.projectId, job.queueId),
+    ]);
+
+    if (!persistedJob) {
+      throw new Error("Persisted job was not found after dispatch refusal");
+    }
+
+    if (!persistedQueue) {
+      throw new Error("Queue was not found after dispatch refusal");
+    }
+
+    if (persistedJob.status === JobStatus.PENDING && persistedQueue.status === QueueStatus.PAUSED) {
+      return { ok: true, job: persistedJob };
+    }
+
     return dispatch;
   }
 
@@ -115,7 +133,7 @@ export const submitJob = async ({
       return { ok: true, job: result.job, queueName: queue.name };
     }
 
-    const dispatched = await dispatchIfPending(result.job, queue, jobRepository, executionCoordinator);
+    const dispatched = await dispatchIfPending(result.job, queue, queueLookup, jobRepository, executionCoordinator);
 
     return dispatched.ok
       ? { ok: true, job: dispatched.job, queueName: queue.name }
@@ -123,7 +141,7 @@ export const submitJob = async ({
   }
 
   await jobRepository.create(job);
-  const dispatched = await dispatchIfPending(job, queue, jobRepository, executionCoordinator);
+  const dispatched = await dispatchIfPending(job, queue, queueLookup, jobRepository, executionCoordinator);
 
   return dispatched.ok
     ? { ok: true, job: dispatched.job, queueName: queue.name }

@@ -43,6 +43,15 @@ const TEST_TIMEOUT = 120_000;
 const NOW = new Date("2026-08-20T12:00:00.000Z");
 const describeDocker = isDockerAvailable() ? describe : describe.skip;
 
+const createDeferred = () => {
+  let resolve = (): void => undefined;
+  const promise = new Promise<void>((promiseResolve) => {
+    resolve = promiseResolve;
+  });
+
+  return { promise, resolve };
+};
+
 type OutboxRow = Readonly<{
   aggregate_id: string;
   payload: Readonly<{
@@ -195,6 +204,46 @@ describeDocker("RetryCoordinator", () => {
     });
     await expect(executionRepository.listByJob(pausedJob.id)).resolves.toHaveLength(1);
     await expect(executionRepository.listByJob(activeJob.id)).resolves.toHaveLength(2);
+  }, TEST_TIMEOUT);
+
+  it("keeps a retrying job untouched when pause commits after claim", async () => {
+    const job = await createScenario("retry-pause-race");
+    const claimed = createDeferred();
+    const releaseClaim = createDeferred();
+    const coordinator = new RetryCoordinator({
+      jobRepository: {
+        save: (persistedJob, transaction) => jobRepository.save(persistedJob, transaction),
+        claimDueRetry: async (now, transaction) => {
+          const dueJob = await jobRepository.claimDueRetry(now, transaction);
+
+          if (dueJob?.id === job.id) {
+            claimed.resolve();
+            await releaseClaim.promise;
+          }
+
+          return dueJob;
+        },
+      },
+      queueLookup: createQueueLookup(queueRepository),
+      executionRepository,
+      jobEventRepository,
+      outboxRepository,
+      outboxService,
+    });
+
+    const retrying = coordinator.runOnce(NOW);
+    await claimed.promise;
+    await queueRepository.setStatus(job.queueId, job.projectId, QueueStatus.PAUSED);
+    releaseClaim.resolve();
+
+    await expect(retrying).resolves.toBe(0);
+    await expect(jobRepository.findById(job.projectId, job.id)).resolves.toMatchObject({ status: JobStatus.RETRYING });
+    await expect(executionRepository.listByJob(job.id)).resolves.toHaveLength(1);
+    const outbox = await database!.query<{ count: string }>(
+      `SELECT count(*) FROM ${EVENTS_OUTBOX_TABLE} WHERE project_id = $1`,
+      [job.projectId],
+    );
+    expect(outbox.rows).toEqual([{ count: "0" }]);
   }, TEST_TIMEOUT);
 
   it("prepares a third attempt after two failures and allows it to succeed", async () => {

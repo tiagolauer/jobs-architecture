@@ -10,7 +10,6 @@ import { createQueue } from "../src/queues/domain/queue.js";
 import { PostgresQueueRepository } from "../src/queues/infrastructure/postgres-queue-repository.js";
 import { queuesMigration } from "../src/queues/infrastructure/queues-migration.js";
 import { queueStatusMigration } from "../src/queues/infrastructure/queue-status-migration.js";
-import { queueStatusValidationMigration } from "../src/queues/infrastructure/queue-status-validation-migration.js";
 import { QueueStatus } from "../src/queues/domain/queue-status.js";
 
 const TEST_TIMEOUT = 120_000;
@@ -24,7 +23,7 @@ describe("PostgresQueueRepository", () => {
   beforeAll(async () => {
     postgres = await createTestPostgres();
     database = createDatabase({ connectionString: postgres.connectionString });
-    await migrate(database, [projectsMigration, queuesMigration, queueStatusMigration, queueStatusValidationMigration]);
+    await migrate(database, [projectsMigration, queuesMigration, queueStatusMigration]);
     projectRepository = new PostgresProjectRepository(database);
     queueRepository = new PostgresQueueRepository(database);
   }, TEST_TIMEOUT);

@@ -2,6 +2,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createTestPostgres, isDockerAvailable } from "@jobs-architecture/testing";
 import { cancelJob } from "../../src/jobs/application/cancel-job.js";
 import { dispatchJob } from "../../src/executions/application/dispatch-job.js";
+import { createExecutionCoordinator } from "../../src/executions/application/execution-coordinator.js";
+import { buildApp } from "../../src/app.js";
 import type { ExecutionRepository } from "../../src/executions/application/execution-repository.js";
 import { executionsMigration } from "../../src/executions/infrastructure/executions-migration.js";
 import { executionStartedAtMigration } from "../../src/executions/infrastructure/execution-started-at-migration.js";
@@ -264,6 +266,83 @@ describeDocker("transactional dispatch", () => {
       [project.id],
     );
     expect(outbox.rows[0]!.count).toBe("0");
+  }, TEST_TIMEOUT);
+
+  it("accepts an HTTP submission when pause wins before dispatch", async () => {
+    if (!database || !projectRepository || !queueRepository || !jobRepository || !executionRepository || !jobEventRepository || !outboxRepository || !outboxService) {
+      throw new Error("Transactional dispatch dependencies were not initialized");
+    }
+
+    const project = createProject({ slug: "submit-pause-race" });
+    const queue = createQueue({
+      projectId: project.id,
+      name: "default",
+      concurrency: 1,
+      maxAttempts: 1,
+      timeoutMs: 1,
+      retryPolicy: { strategy: "fixed", baseDelayMs: 0 },
+      enabled: true,
+    });
+    await projectRepository.create(project);
+    await queueRepository.create(queue);
+    const coordinator = createExecutionCoordinator({
+      queueRepository,
+      jobRepository,
+      executionRepository,
+      jobEventRepository,
+      outboxRepository,
+      outboxService,
+    });
+    const dispatchStarted = createDeferred();
+    const releaseDispatch = createDeferred();
+    const app = buildApp({
+      projectRepository,
+      queueRepository,
+      jobRepository,
+      executionRepository,
+      outboxRepository,
+      outboxService,
+      executionCoordinator: {
+        dispatchJob: async (job) => {
+          dispatchStarted.resolve();
+          await releaseDispatch.promise;
+          return coordinator.dispatchJob(job);
+        },
+      },
+    });
+
+    try {
+      const submitting = app.inject({
+        method: "POST",
+        url: `/api/v1/projects/${project.id}/jobs`,
+        payload: { type: "demo.echo", queue: queue.name, payload: {} },
+      });
+      await dispatchStarted.promise;
+      await pauseQueue({
+        projectLookup: createProjectLookup(projectRepository),
+        queueRepository,
+        projectId: project.id,
+        queueId: queue.id,
+      });
+      releaseDispatch.resolve();
+      const response = await submitting;
+      const body = response.json<{ id: string; status: string }>();
+
+      expect(response.statusCode).toBe(201);
+      expect(body.status).toBe(JobStatus.PENDING);
+      await expect(jobRepository.findById(project.id, body.id)).resolves.toMatchObject({ status: JobStatus.PENDING });
+      await expect(executionRepository.listByJob(body.id)).resolves.toEqual([]);
+      const counts = await database.query<{ jobs: string; outbox: string }>(
+        `SELECT
+          (SELECT count(*) FROM jobs_jobs WHERE project_id = $1) AS jobs,
+          (SELECT count(*) FROM ${EVENTS_OUTBOX_TABLE} WHERE project_id = $1) AS outbox`,
+        [project.id],
+      );
+      expect(counts.rows).toEqual([{ jobs: "1", outbox: "0" }]);
+    } finally {
+      releaseDispatch.resolve();
+      await app.close();
+    }
   }, TEST_TIMEOUT);
 
   it("leaves running jobs and executions unchanged when their queue is paused", async () => {

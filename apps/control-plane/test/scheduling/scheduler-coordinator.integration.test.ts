@@ -283,6 +283,73 @@ describeDocker("SchedulerCoordinator", () => {
     await expect(executionRepository.listByJob(activeJob.id)).resolves.toHaveLength(1);
   }, TEST_TIMEOUT);
 
+  it("keeps a scheduled job untouched when pause commits after claim", async () => {
+    if (!database) {
+      throw new Error("Scheduler database was not initialized");
+    }
+
+    const project = createProject({ slug: "scheduled-pause-race" });
+    const queue = createQueue({
+      projectId: project.id,
+      name: "default",
+      concurrency: 1,
+      maxAttempts: 3,
+      timeoutMs: 1_000,
+      retryPolicy: { strategy: "fixed", baseDelayMs: 0 },
+      enabled: true,
+    });
+    const job = {
+      ...createJob({
+        projectId: project.id,
+        queueId: queue.id,
+        type: "demo.echo",
+        payload: {},
+        scheduledAt: new Date(NOW.getTime() - 60_000),
+      }),
+      status: JobStatus.SCHEDULED,
+    } as const;
+    await projectRepository.create(project);
+    await queueRepository.create(queue);
+    await jobRepository.create(job);
+    const claimed = createDeferred();
+    const releaseClaim = createDeferred();
+    const coordinator = new SchedulerCoordinator({
+      jobRepository: {
+        transitionStatus: (ownerProjectId, jobId, expectedStatuses, status, transaction) =>
+          jobRepository.transitionStatus(ownerProjectId, jobId, expectedStatuses, status, transaction),
+        claimDueScheduled: async (now, transaction) => {
+          const dueJob = await jobRepository.claimDueScheduled(now, transaction);
+
+          if (dueJob?.id === job.id) {
+            claimed.resolve();
+            await releaseClaim.promise;
+          }
+
+          return dueJob;
+        },
+      },
+      queueLookup,
+      executionRepository,
+      jobEventRepository,
+      outboxRepository,
+      outboxService,
+    });
+
+    const scheduling = coordinator.runOnce(NOW);
+    await claimed.promise;
+    await queueRepository.setStatus(queue.id, project.id, QueueStatus.PAUSED);
+    releaseClaim.resolve();
+
+    await expect(scheduling).resolves.toBe(0);
+    await expect(jobRepository.findById(project.id, job.id)).resolves.toMatchObject({ status: JobStatus.SCHEDULED });
+    await expect(executionRepository.listByJob(job.id)).resolves.toEqual([]);
+    const outbox = await database.query<{ count: string }>(
+      `SELECT count(*) FROM ${EVENTS_OUTBOX_TABLE} WHERE project_id = $1`,
+      [project.id],
+    );
+    expect(outbox.rows).toEqual([{ count: "0" }]);
+  }, TEST_TIMEOUT);
+
   it("keeps cancellation and scheduler dispatch consistent when they race", async () => {
     const job = {
       ...createJob({

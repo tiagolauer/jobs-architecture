@@ -9,7 +9,6 @@ import { PostgresProjectRepository } from "../../src/projects/infrastructure/pos
 import { QueueStatus } from "../../src/queues/domain/queue-status.js";
 import { PostgresQueueRepository } from "../../src/queues/infrastructure/postgres-queue-repository.js";
 import { queueStatusMigration } from "../../src/queues/infrastructure/queue-status-migration.js";
-import { queueStatusValidationMigration } from "../../src/queues/infrastructure/queue-status-validation-migration.js";
 
 const TEST_TIMEOUT = 120_000;
 const describeDocker = isDockerAvailable() ? describe : describe.skip;
@@ -29,7 +28,7 @@ describeDocker("queue status migration", () => {
     await postgres?.stop();
   }, TEST_TIMEOUT);
 
-  it("migrates legacy enabled rows to one authoritative status", async () => {
+  it("derives status while legacy writers keep enabled writable", async () => {
     if (!database) {
       throw new Error("Queue migration database was not initialized");
     }
@@ -60,16 +59,34 @@ describeDocker("queue status migration", () => {
       [queueId, project.id],
     );
 
-    await migrate(database, [queueStatusMigration, queueStatusValidationMigration]);
+    await migrate(database, [queueStatusMigration]);
 
     await expect(new PostgresQueueRepository(database).findByIdAndProjectId(queueId, project.id)).resolves.toMatchObject({
       status: QueueStatus.PAUSED,
       enabled: false,
     });
-    const column = await database.query<{ is_generated: string }>(
-      `SELECT is_generated FROM information_schema.columns
-      WHERE table_schema = current_schema() AND table_name = 'queues_queues' AND column_name = 'enabled'`,
+    const columns = await database.query<{ column_name: string; is_generated: string }>(
+      `SELECT column_name, is_generated FROM information_schema.columns
+      WHERE table_schema = current_schema() AND table_name = 'queues_queues'
+        AND column_name IN ('enabled', 'status')
+      ORDER BY column_name`,
     );
-    expect(column.rows).toEqual([{ is_generated: "ALWAYS" }]);
+    expect(columns.rows).toEqual([
+      { column_name: "enabled", is_generated: "NEVER" },
+      { column_name: "status", is_generated: "ALWAYS" },
+    ]);
+
+    const legacyQueueId = "que_660e8400-e29b-41d4-a716-446655440000";
+    await database.query(
+      `INSERT INTO queues_queues (
+        id, project_id, name, concurrency, max_attempts, timeout_ms, retry_strategy,
+        retry_base_delay_ms, enabled, created_at
+      ) VALUES ($1, $2, 'legacy-after-migration', 1, 3, 30000, 'fixed', 1000, true, now())`,
+      [legacyQueueId, project.id],
+    );
+    await expect(new PostgresQueueRepository(database).findByIdAndProjectId(legacyQueueId, project.id)).resolves.toMatchObject({
+      status: QueueStatus.ACTIVE,
+      enabled: true,
+    });
   }, TEST_TIMEOUT);
 });

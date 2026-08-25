@@ -9,8 +9,10 @@ import { QueueStatus } from "../../queues/domain/queue-status.js";
 
 const DEFAULT_POLL_INTERVAL_MS = 1_000;
 
+type RetryJobRepository = Pick<JobRepository, "claimDueRetry" | "save">;
+
 export type RetryCoordinatorInput = Readonly<{
-  jobRepository: JobRepository;
+  jobRepository: RetryJobRepository;
   queueLookup: QueueLookup;
   executionRepository: ExecutionRepository;
   jobEventRepository: JobEventRepository;

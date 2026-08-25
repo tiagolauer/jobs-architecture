@@ -204,6 +204,41 @@ describe("submitJob", () => {
     expect(executionCoordinator.dispatchedJobIds).toEqual([]);
   });
 
+  it("accepts a persisted pending job when its queue pauses before dispatch", async () => {
+    const jobRepository = new InMemoryJobRepository();
+    const pausedQueue = { ...queue, status: QueueStatus.PAUSED, enabled: false } as const;
+    let lookupCount = 0;
+    const racingQueueLookup: QueueLookup = {
+      getById: async () => pausedQueue,
+      getByName: async () => {
+        lookupCount += 1;
+        return lookupCount === 1 ? queue : pausedQueue;
+      },
+    };
+    const result = await submitJob({
+      projectLookup,
+      queueLookup: racingQueueLookup,
+      jobRepository,
+      executionCoordinator: { dispatchJob: async () => ({ ok: false, error: "JOB_NOT_DISPATCHABLE" }) },
+      job: { projectId: project.id, queueName: queue.name, payload: {} },
+    });
+
+    expect(result).toMatchObject({ ok: true, job: { status: JobStatus.PENDING } });
+    expect(jobRepository.jobs.size).toBe(1);
+  });
+
+  it("does not mask a dispatch refusal while the persisted state remains active", async () => {
+    const jobRepository = new InMemoryJobRepository();
+
+    await expect(submitJob({
+      projectLookup,
+      queueLookup,
+      jobRepository,
+      executionCoordinator: { dispatchJob: async () => ({ ok: false, error: "JOB_NOT_DISPATCHABLE" }) },
+      job: { projectId: project.id, queueName: queue.name, payload: {} },
+    })).resolves.toEqual({ ok: false, error: "JOB_NOT_DISPATCHABLE" });
+  });
+
   it("rejects an idempotency key reused with a different schedule", async () => {
     const jobRepository = new InMemoryJobRepository();
     const executionCoordinator = new InMemoryExecutionCoordinator(jobRepository);
