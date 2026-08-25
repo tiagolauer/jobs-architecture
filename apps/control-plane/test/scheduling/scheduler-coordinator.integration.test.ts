@@ -27,6 +27,7 @@ import { createQueueLookup } from "../../src/queues/application/queue-lookup.js"
 import { createQueue } from "../../src/queues/domain/queue.js";
 import { queuesMigration } from "../../src/queues/infrastructure/queues-migration.js";
 import { PostgresQueueRepository } from "../../src/queues/infrastructure/postgres-queue-repository.js";
+import { QueueStatus } from "../../src/queues/domain/queue-status.js";
 import { SchedulerCoordinator } from "../../src/scheduling/application/scheduler-coordinator.js";
 import {
   SCHEDULED_JOBS_DUE_INDEX,
@@ -64,6 +65,8 @@ describeDocker("SchedulerCoordinator", () => {
   let outboxRepository: PostgresOutboxRepository;
   let outboxService: PostgresOutboxService;
   let queueLookup: ReturnType<typeof createQueueLookup>;
+  let queueRepository: PostgresQueueRepository;
+  let projectRepository: PostgresProjectRepository;
   let projectLookup: ReturnType<typeof createProjectLookup>;
   let projectId: string;
   let queueId: string;
@@ -88,8 +91,8 @@ describeDocker("SchedulerCoordinator", () => {
       eventsOutboxMigration,
       jobEventsMigration,
     ]);
-    const projectRepository = new PostgresProjectRepository(database);
-    const queueRepository = new PostgresQueueRepository(database);
+    projectRepository = new PostgresProjectRepository(database);
+    queueRepository = new PostgresQueueRepository(database);
     jobRepository = new PostgresJobRepository(database);
     executionRepository = new PostgresExecutionRepository(database);
     jobEventRepository = new PostgresJobEventRepository(database);
@@ -231,6 +234,53 @@ describeDocker("SchedulerCoordinator", () => {
     await expect(createCoordinator().runOnce(CANCELLATION_NOW)).resolves.toBe(0);
     await expect(jobRepository.findById(projectId, job.id)).resolves.toMatchObject({ status: JobStatus.CANCELLED });
     await expect(executionRepository.listByJob(job.id)).resolves.toEqual([]);
+  }, TEST_TIMEOUT);
+
+  it("skips paused queues without starving due work in active queues", async () => {
+    const project = createProject({ slug: "scheduled-paused-queue" });
+    const pausedQueue = createQueue({
+      projectId: project.id,
+      name: "paused",
+      concurrency: 1,
+      maxAttempts: 3,
+      timeoutMs: 1_000,
+      retryPolicy: { strategy: "fixed", baseDelayMs: 0 },
+      enabled: true,
+    });
+    const activeQueue = createQueue({ ...pausedQueue, name: "active" });
+    await projectRepository.create(project);
+    await queueRepository.create(pausedQueue);
+    await queueRepository.create(activeQueue);
+    await queueRepository.setStatus(pausedQueue.id, project.id, QueueStatus.PAUSED);
+    const pausedJob = {
+      ...createJob({
+        projectId: project.id,
+        queueId: pausedQueue.id,
+        type: "demo.echo",
+        payload: {},
+        scheduledAt: new Date(NOW.getTime() - 120_000),
+      }),
+      status: JobStatus.SCHEDULED,
+    } as const;
+    const activeJob = {
+      ...createJob({
+        projectId: project.id,
+        queueId: activeQueue.id,
+        type: "demo.echo",
+        payload: {},
+        scheduledAt: new Date(NOW.getTime() - 60_000),
+      }),
+      status: JobStatus.SCHEDULED,
+    } as const;
+    await jobRepository.create(pausedJob);
+    await jobRepository.create(activeJob);
+
+    await expect(createCoordinator().runOnce(NOW)).resolves.toBe(1);
+    await expect(createCoordinator().runOnce(NOW)).resolves.toBe(0);
+    await expect(jobRepository.findById(project.id, pausedJob.id)).resolves.toMatchObject({ status: JobStatus.SCHEDULED });
+    await expect(jobRepository.findById(project.id, activeJob.id)).resolves.toMatchObject({ status: JobStatus.QUEUED });
+    await expect(executionRepository.listByJob(pausedJob.id)).resolves.toEqual([]);
+    await expect(executionRepository.listByJob(activeJob.id)).resolves.toHaveLength(1);
   }, TEST_TIMEOUT);
 
   it("keeps cancellation and scheduler dispatch consistent when they race", async () => {

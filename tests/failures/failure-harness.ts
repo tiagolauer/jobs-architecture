@@ -346,6 +346,7 @@ const startControlPlane = async (
     jobRepository,
     executionRepository,
     executionCoordinator: createExecutionCoordinator({
+      queueRepository,
       jobRepository,
       executionRepository,
       jobEventRepository,

@@ -17,7 +17,8 @@ export const queuesMigration: Migration = {
         timeout_ms integer NOT NULL CHECK (timeout_ms >= 1),
         retry_strategy text NOT NULL CHECK (retry_strategy IN ('fixed', 'exponential')),
         retry_base_delay_ms integer NOT NULL CHECK (retry_base_delay_ms >= 0),
-        enabled boolean NOT NULL,
+        status text NOT NULL CHECK (status IN ('ACTIVE', 'PAUSED')),
+        enabled boolean GENERATED ALWAYS AS (status = 'ACTIVE') STORED,
         created_at timestamptz NOT NULL,
         CONSTRAINT ${QUEUES_PROJECT_NAME_UNIQUE_CONSTRAINT} UNIQUE (project_id, name)
       )

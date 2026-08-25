@@ -8,6 +8,7 @@ import type { DatabaseSession } from "../../shared/database/types.js";
 import type { OutboxRepository } from "../../shared/outbox/application/outbox-repository.js";
 import type { OutboxService } from "../../shared/outbox/application/outbox-service.js";
 import { promoteDueScheduledJob } from "../domain/scheduling-policy.js";
+import { QueueStatus } from "../../queues/domain/queue-status.js";
 
 const DEFAULT_POLL_INTERVAL_MS = 1_000;
 const DEFAULT_BATCH_SIZE = 100;
@@ -48,10 +49,14 @@ export class SchedulerCoordinator {
       }
 
       const job = promoteDueScheduledJob(scheduledJob, now);
-      const queue = await this.input.queueLookup.getById(job.projectId, job.queueId, database);
+      const queue = await this.input.queueLookup.getById(job.projectId, job.queueId, database, { forUpdate: true });
 
       if (!queue) {
         throw new Error(`Queue not found: ${job.queueId}`);
+      }
+
+      if (queue.status === QueueStatus.PAUSED) {
+        return 0;
       }
 
       const dispatch = prepareExecutionDispatch({ job, queueName: queue.name, timeoutMs: queue.timeoutMs });

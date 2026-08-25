@@ -5,6 +5,7 @@ import type { OutboxRepository } from "../../shared/outbox/application/outbox-re
 import type { OutboxService } from "../../shared/outbox/application/outbox-service.js";
 import type { ExecutionRepository } from "./execution-repository.js";
 import { prepareExecutionDispatch } from "./dispatch-job.js";
+import { QueueStatus } from "../../queues/domain/queue-status.js";
 
 const DEFAULT_POLL_INTERVAL_MS = 1_000;
 
@@ -35,10 +36,14 @@ export class RetryCoordinator {
         return 0;
       }
 
-      const queue = await this.input.queueLookup.getById(job.projectId, job.queueId, database);
+      const queue = await this.input.queueLookup.getById(job.projectId, job.queueId, database, { forUpdate: true });
 
       if (!queue) {
         throw new Error(`Queue not found: ${job.queueId}`);
+      }
+
+      if (queue.status === QueueStatus.PAUSED) {
+        return 0;
       }
 
       const latestExecution = await this.input.executionRepository.findLatestByJobId(job.id, database);

@@ -366,6 +366,7 @@ describeDocker("Distributed execution E2E (requires Docker: PostgreSQL + RabbitM
       outboxRepository,
       outboxService,
       executionCoordinator: createExecutionCoordinator({
+        queueRepository,
         jobRepository,
         executionRepository,
         jobEventRepository,

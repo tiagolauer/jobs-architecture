@@ -115,11 +115,10 @@ describeDocker("job reliability event history", () => {
     return { job, queue };
   };
 
-  const dispatch = async (job: Job, queue: Queue, repository: OutboxRepository = outboxRepository): Promise<string> => {
+  const dispatch = async (job: Job, repository: OutboxRepository = outboxRepository): Promise<string> => {
     const result = await dispatchJob({
       job,
-      queueName: queue.name,
-      timeoutMs: queue.timeoutMs,
+      queueRepository,
       jobRepository,
       executionRepository,
       jobEventRepository,
@@ -157,7 +156,7 @@ describeDocker("job reliability event history", () => {
 
   it("records ordered and linked events for a successful execution", async () => {
     const { job, queue } = await createScenario("history-success");
-    const executionId = await dispatch(job, queue);
+    const executionId = await dispatch(job);
     await startExecution(job, executionId);
     await waitForClock();
     const completedAt = new Date().toISOString();
@@ -188,7 +187,7 @@ describeDocker("job reliability event history", () => {
 
   it("records failure, retry scheduling and the queued retry with their executions", async () => {
     const { job, queue } = await createScenario("history-retry");
-    const firstExecutionId = await dispatch(job, queue);
+    const firstExecutionId = await dispatch(job);
     await startExecution(job, firstExecutionId);
     await waitForClock();
     const completedAt = new Date().toISOString();
@@ -240,7 +239,7 @@ describeDocker("job reliability event history", () => {
 
   it("records abandonment and death against the expired execution", async () => {
     const { job, queue } = await createScenario("history-abandoned-dead", 1);
-    const executionId = await dispatch(job, queue);
+    const executionId = await dispatch(job);
     await startExecution(job, executionId, 5);
     await waitForClock();
     const reaper = new LeaseReaper({
@@ -267,7 +266,7 @@ describeDocker("job reliability event history", () => {
   it("rolls back history when dispatch fails after the event insert", async () => {
     const { job, queue } = await createScenario("history-rollback");
 
-    await expect(dispatch(job, queue, new FailingOutboxRepository())).rejects.toThrow("Outbox insert failed");
+    await expect(dispatch(job, new FailingOutboxRepository())).rejects.toThrow("Outbox insert failed");
 
     await expect(jobEventRepository.listByJob(job.projectId, job.id)).resolves.toEqual([]);
     await expect(executionRepository.listByJob(job.id)).resolves.toEqual([]);

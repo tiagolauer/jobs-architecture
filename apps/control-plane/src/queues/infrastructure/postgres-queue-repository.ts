@@ -1,7 +1,8 @@
 import type { Database, DatabaseSession } from "../../shared/database/types.js";
 import type { Queue } from "../domain/queue.js";
-import type { CreateQueueRepositoryResult, QueueRepository } from "../application/queue-repository.js";
+import type { CreateQueueRepositoryResult, QueueReadOptions, QueueRepository } from "../application/queue-repository.js";
 import { QUEUES_PROJECT_NAME_UNIQUE_CONSTRAINT, QUEUES_TABLE } from "./queues-migration.js";
+import { QueueStatus, type QueueStatus as QueueStatusValue } from "../domain/queue-status.js";
 
 type QueueRow = Readonly<{
   id: string;
@@ -12,7 +13,7 @@ type QueueRow = Readonly<{
   timeout_ms: number;
   retry_strategy: "fixed" | "exponential";
   retry_base_delay_ms: number;
-  enabled: boolean;
+  status: QueueStatusValue;
   created_at: Date;
 }>;
 
@@ -32,7 +33,8 @@ const toQueue = (row: QueueRow): Queue => ({
   maxAttempts: row.max_attempts,
   timeoutMs: row.timeout_ms,
   retryPolicy: { strategy: row.retry_strategy, baseDelayMs: row.retry_base_delay_ms },
-  enabled: row.enabled,
+  status: row.status,
+  enabled: row.status === QueueStatus.ACTIVE,
   createdAt: row.created_at.toISOString(),
 });
 
@@ -44,7 +46,7 @@ export class PostgresQueueRepository implements QueueRepository {
       await this.database.query(
         `INSERT INTO ${QUEUES_TABLE} (
           id, project_id, name, concurrency, max_attempts, timeout_ms, retry_strategy,
-          retry_base_delay_ms, enabled, created_at
+          retry_base_delay_ms, status, created_at
         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
         [
           queue.id,
@@ -55,7 +57,7 @@ export class PostgresQueueRepository implements QueueRepository {
           queue.timeoutMs,
           queue.retryPolicy.strategy,
           queue.retryPolicy.baseDelayMs,
-          queue.enabled,
+          queue.status,
           queue.createdAt,
         ],
       );
@@ -74,13 +76,15 @@ export class PostgresQueueRepository implements QueueRepository {
     queueId: string,
     projectId: string,
     database: DatabaseSession = this.database,
+    options?: QueueReadOptions,
   ): Promise<Queue | undefined> {
     const { rows } = await database.query<QueueRow>(
       `SELECT
         id, project_id, name, concurrency, max_attempts, timeout_ms, retry_strategy,
-        retry_base_delay_ms, enabled, created_at
+        retry_base_delay_ms, status, created_at
       FROM ${QUEUES_TABLE}
-      WHERE id = $1 AND project_id = $2`,
+      WHERE id = $1 AND project_id = $2
+      ${options?.forUpdate ? "FOR UPDATE" : ""}`,
       [queueId, projectId],
     );
 
@@ -91,12 +95,27 @@ export class PostgresQueueRepository implements QueueRepository {
     name: string,
     projectId: string,
     database: DatabaseSession = this.database,
+    options?: QueueReadOptions,
   ): Promise<Queue | undefined> {
     const { rows } = await database.query<QueueRow>(
-      `SELECT id, project_id, name, concurrency, max_attempts, timeout_ms, retry_strategy, retry_base_delay_ms, enabled, created_at
+      `SELECT id, project_id, name, concurrency, max_attempts, timeout_ms, retry_strategy, retry_base_delay_ms, status, created_at
       FROM ${QUEUES_TABLE}
-      WHERE project_id = $1 AND name = $2`,
+      WHERE project_id = $1 AND name = $2
+      ${options?.forUpdate ? "FOR UPDATE" : ""}`,
       [projectId, name],
+    );
+
+    return rows[0] ? toQueue(rows[0]) : undefined;
+  }
+
+  async setStatus(queueId: string, projectId: string, status: QueueStatusValue): Promise<Queue | undefined> {
+    const { rows } = await this.database.query<QueueRow>(
+      `UPDATE ${QUEUES_TABLE}
+      SET status = $3
+      WHERE id = $1 AND project_id = $2
+      RETURNING id, project_id, name, concurrency, max_attempts, timeout_ms, retry_strategy,
+        retry_base_delay_ms, status, created_at`,
+      [queueId, projectId, status],
     );
 
     return rows[0] ? toQueue(rows[0]) : undefined;

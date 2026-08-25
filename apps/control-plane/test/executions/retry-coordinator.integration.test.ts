@@ -30,6 +30,7 @@ import { createQueue } from "../../src/queues/domain/queue.js";
 import { createQueueLookup } from "../../src/queues/application/queue-lookup.js";
 import { queuesMigration } from "../../src/queues/infrastructure/queues-migration.js";
 import { PostgresQueueRepository } from "../../src/queues/infrastructure/postgres-queue-repository.js";
+import { QueueStatus } from "../../src/queues/domain/queue-status.js";
 import { scheduledJobsDueIndexMigration } from "../../src/scheduling/infrastructure/scheduled-jobs-due-index-migration.js";
 import { createDatabase } from "../../src/shared/database/factory.js";
 import { migrate } from "../../src/shared/database/migrate.js";
@@ -177,6 +178,23 @@ describeDocker("RetryCoordinator", () => {
 
     expect(processed.reduce((total, count) => total + count, 0)).toBe(1);
     await expect(executionRepository.listByJob(job.id)).resolves.toHaveLength(2);
+  }, TEST_TIMEOUT);
+
+  it("skips paused queues without starving due retries in active queues", async () => {
+    const pausedJob = await createScenario("retry-paused");
+    const activeJob = await createScenario("retry-active-after-paused");
+    await queueRepository.setStatus(pausedJob.queueId, pausedJob.projectId, QueueStatus.PAUSED);
+
+    await expect(createCoordinator().runOnce(NOW)).resolves.toBe(1);
+    await expect(createCoordinator().runOnce(NOW)).resolves.toBe(0);
+    await expect(jobRepository.findById(pausedJob.projectId, pausedJob.id)).resolves.toMatchObject({
+      status: JobStatus.RETRYING,
+    });
+    await expect(jobRepository.findById(activeJob.projectId, activeJob.id)).resolves.toMatchObject({
+      status: JobStatus.QUEUED,
+    });
+    await expect(executionRepository.listByJob(pausedJob.id)).resolves.toHaveLength(1);
+    await expect(executionRepository.listByJob(activeJob.id)).resolves.toHaveLength(2);
   }, TEST_TIMEOUT);
 
   it("prepares a third attempt after two failures and allows it to succeed", async () => {

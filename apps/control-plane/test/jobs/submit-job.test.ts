@@ -7,6 +7,7 @@ import type { ExecutionCoordinator } from "../../src/executions/application/exec
 import type { ProjectLookup } from "../../src/projects/application/project-lookup.js";
 import type { QueueLookup } from "../../src/queues/application/queue-lookup.js";
 import type { Queue } from "../../src/queues/domain/queue.js";
+import { QueueStatus } from "../../src/queues/domain/queue-status.js";
 
 class InMemoryJobRepository implements JobRepository {
   readonly jobs = new Map<string, Job>();
@@ -82,6 +83,7 @@ const queue: Queue = {
   maxAttempts: 1,
   timeoutMs: 1,
   retryPolicy: { strategy: "fixed", baseDelayMs: 0 },
+  status: QueueStatus.ACTIVE,
   enabled: true,
   createdAt: "2026-08-15T00:00:00.000Z",
 };
@@ -180,6 +182,26 @@ describe("submitJob", () => {
 
     expect(first).toEqual(second);
     expect(executionCoordinator.dispatchedJobIds).toHaveLength(1);
+  });
+
+  it("persists an immediate job as pending without dispatching while its queue is paused", async () => {
+    const jobRepository = new InMemoryJobRepository();
+    const executionCoordinator = new InMemoryExecutionCoordinator(jobRepository);
+    const pausedQueue = { ...queue, status: QueueStatus.PAUSED, enabled: false } as const;
+    const pausedQueueLookup: QueueLookup = {
+      getById: async () => pausedQueue,
+      getByName: async () => pausedQueue,
+    };
+    const result = await submitJob({
+      projectLookup,
+      queueLookup: pausedQueueLookup,
+      jobRepository,
+      executionCoordinator,
+      job: { projectId: project.id, queueName: pausedQueue.name, payload: { recipient: "ada@example.com" } },
+    });
+
+    expect(result).toMatchObject({ ok: true, job: { status: JobStatus.PENDING } });
+    expect(executionCoordinator.dispatchedJobIds).toEqual([]);
   });
 
   it("rejects an idempotency key reused with a different schedule", async () => {

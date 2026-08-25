@@ -1,6 +1,7 @@
 import type { ProjectLookup } from "../../projects/application/project-lookup.js";
 import type { QueueLookup } from "../../queues/application/queue-lookup.js";
 import type { Queue } from "../../queues/domain/queue.js";
+import { QueueStatus } from "../../queues/domain/queue-status.js";
 import type { ExecutionCoordinator } from "../../executions/application/execution-coordinator.js";
 import { createJob, type CreateJobInput, type Job } from "../domain/job.js";
 import { JobStatus } from "../domain/job-status.js";
@@ -47,15 +48,15 @@ export type SubmitJobInput = Readonly<{
 
 const dispatchIfPending = async (
   job: Job,
-  queue: Pick<Queue, "name" | "timeoutMs">,
+  queue: Pick<Queue, "name" | "timeoutMs" | "status">,
   jobRepository: JobRepository,
   executionCoordinator: ExecutionCoordinator,
 ): Promise<DispatchIfPendingResult> => {
-  if (job.status !== JobStatus.PENDING) {
+  if (job.status !== JobStatus.PENDING || queue.status === QueueStatus.PAUSED) {
     return { ok: true, job };
   }
 
-  const dispatch = await executionCoordinator.dispatchJob(job, queue);
+  const dispatch = await executionCoordinator.dispatchJob(job);
 
   if (!dispatch.ok) {
     return dispatch;

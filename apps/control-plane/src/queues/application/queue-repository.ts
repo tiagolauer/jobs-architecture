@@ -1,5 +1,8 @@
 import type { Queue } from "../domain/queue.js";
 import type { DatabaseSession } from "../../shared/database/types.js";
+import type { QueueStatus } from "../domain/queue-status.js";
+
+export type QueueReadOptions = Readonly<{ forUpdate?: boolean }>;
 
 export type QueueNameAlreadyExistsError = Readonly<{
   ok: false;
@@ -14,10 +17,13 @@ export interface QueueRepository {
     queueId: string,
     projectId: string,
     database?: DatabaseSession,
+    options?: QueueReadOptions,
   ): Promise<Queue | undefined>;
   findByNameAndProjectId(
     name: string,
     projectId: string,
     database?: DatabaseSession,
+    options?: QueueReadOptions,
   ): Promise<Queue | undefined>;
+  setStatus(queueId: string, projectId: string, status: QueueStatus): Promise<Queue | undefined>;
 }

@@ -5,6 +5,8 @@ import { PostgresProjectRepository } from "./projects/infrastructure/postgres-pr
 import { projectsMigration } from "./projects/infrastructure/projects-migration.js";
 import { PostgresQueueRepository } from "./queues/infrastructure/postgres-queue-repository.js";
 import { queuesMigration } from "./queues/infrastructure/queues-migration.js";
+import { queueStatusMigration } from "./queues/infrastructure/queue-status-migration.js";
+import { queueStatusValidationMigration } from "./queues/infrastructure/queue-status-validation-migration.js";
 import { jobsMigration } from "./jobs/infrastructure/jobs-migration.js";
 import { scheduledJobsDueIndexMigration } from "./scheduling/infrastructure/scheduled-jobs-due-index-migration.js";
 import { PostgresJobRepository } from "./jobs/infrastructure/postgres-job-repository.js";
@@ -78,6 +80,8 @@ const database = createDatabase({ connectionString });
 await migrate(database, [
   projectsMigration,
   queuesMigration,
+  queueStatusMigration,
+  queueStatusValidationMigration,
   jobsMigration,
   scheduledJobsDueIndexMigration,
   idempotencyMigration,
@@ -271,6 +275,7 @@ const app = buildApp({
   outboxRepository,
   outboxService,
   executionCoordinator: createExecutionCoordinator({
+    queueRepository,
     jobRepository,
     executionRepository,
     jobEventRepository,

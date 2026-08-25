@@ -12,11 +12,12 @@ import { createExecution } from "../domain/execution.js";
 import { transitionExecution } from "../domain/execution-state-machine.js";
 import { ExecutionStatus } from "../domain/execution-status.js";
 import type { ExecutionRepository } from "./execution-repository.js";
+import type { QueueRepository } from "../../queues/application/queue-repository.js";
+import { QueueStatus } from "../../queues/domain/queue-status.js";
 
 export type DispatchJobInput = Readonly<{
   job: Job;
-  queueName: string;
-  timeoutMs: number;
+  queueRepository: QueueRepository;
   jobRepository: JobRepository;
   executionRepository: ExecutionRepository;
   jobEventRepository: JobEventRepository;
@@ -91,21 +92,25 @@ export const prepareExecutionDispatch = ({
 
 export const dispatchJob = async ({
   job,
-  queueName,
-  timeoutMs,
+  queueRepository,
   jobRepository,
   executionRepository,
   jobEventRepository,
   outboxRepository,
   outboxService,
 }: DispatchJobInput): Promise<DispatchJobResult> => {
-  const { execution, queuedJob, dispatchedExecution, event, jobEvent } = prepareExecutionDispatch({
-    job,
-    queueName,
-    timeoutMs,
-  });
-
   const dispatched = await outboxService.transaction(async (database) => {
+    const queue = await queueRepository.findByIdAndProjectId(job.queueId, job.projectId, database, { forUpdate: true });
+
+    if (!queue || queue.status === QueueStatus.PAUSED) {
+      return undefined;
+    }
+
+    const { execution, queuedJob, dispatchedExecution, event, jobEvent } = prepareExecutionDispatch({
+      job,
+      queueName: queue.name,
+      timeoutMs: queue.timeoutMs,
+    });
     const transitionedJob = await jobRepository.transitionStatus(
       job.projectId,
       job.id,
@@ -115,17 +120,17 @@ export const dispatchJob = async ({
     );
 
     if (!transitionedJob) {
-      return false;
+      return undefined;
     }
 
     await executionRepository.create(dispatchedExecution, database);
     await jobEventRepository.create(jobEvent, database);
     await outboxRepository.create(event, database);
 
-    return true;
+    return execution.id;
   });
 
   return dispatched
-    ? { ok: true, executionId: execution.id }
+    ? { ok: true, executionId: dispatched }
     : { ok: false, error: "JOB_NOT_DISPATCHABLE" };
 };

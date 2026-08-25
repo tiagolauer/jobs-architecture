@@ -9,7 +9,8 @@ import type {
 } from "../src/projects/application/project-repository.js";
 import { createProject, type Project } from "../src/projects/domain/project.js";
 import type { CreateQueueRepositoryResult, QueueRepository } from "../src/queues/application/queue-repository.js";
-import type { Queue } from "../src/queues/domain/queue.js";
+import { createQueue, type Queue } from "../src/queues/domain/queue.js";
+import { QueueStatus, type QueueStatus as QueueStatusValue } from "../src/queues/domain/queue-status.js";
 import { isResourceId } from "../src/shared/ids/id.js";
 
 class InMemoryProjectRepository implements ProjectRepository {
@@ -51,6 +52,19 @@ class InMemoryQueueRepository implements QueueRepository {
 
   async findByNameAndProjectId(name: string, projectId: string): Promise<Queue | undefined> {
     return [...this.queues.values()].find((queue) => queue.projectId === projectId && queue.name === name);
+  }
+
+  async setStatus(queueId: string, projectId: string, status: QueueStatusValue): Promise<Queue | undefined> {
+    const queue = await this.findByIdAndProjectId(queueId, projectId);
+
+    if (!queue) {
+      return undefined;
+    }
+
+    const updated = { ...queue, status, enabled: status === QueueStatus.ACTIVE };
+    this.queues.set(queue.id, updated);
+
+    return updated;
   }
 }
 
@@ -100,9 +114,94 @@ describe("queue HTTP routes", () => {
       timeoutMs: MAX_EXECUTION_TIMEOUT_MS,
       retryPolicy: { strategy: "exponential", baseDelayMs: 1_000 },
       enabled: true,
+      status: QueueStatus.ACTIVE,
     });
     expect(isResourceId(queue.id, "que")).toBe(true);
     expect(Number.isNaN(Date.parse(queue.createdAt))).toBe(false);
+  });
+
+  it("keeps the legacy enabled input while exposing paused status", async () => {
+    const projectRepository = new InMemoryProjectRepository();
+    const project = createProject({ slug: "legacy-disabled-queue" });
+    await projectRepository.create(project);
+    const app = buildApp({ projectRepository, queueRepository: new InMemoryQueueRepository(), jobRepository });
+    apps.push(app);
+
+    const response = await app.inject({
+      method: "POST",
+      url: `/api/v1/projects/${project.id}/queues`,
+      payload: {
+        name: "paused",
+        concurrency: 1,
+        maxAttempts: 1,
+        timeoutMs: 30_000,
+        retryPolicy: { strategy: "fixed", baseDelayMs: 0 },
+        enabled: false,
+      },
+    });
+
+    expect(response.statusCode).toBe(201);
+    expect(response.json()).toMatchObject({ status: QueueStatus.PAUSED, enabled: false });
+  });
+
+  it("pauses a queue idempotently without exposing it through another project", async () => {
+    const projectRepository = new InMemoryProjectRepository();
+    const queueRepository = new InMemoryQueueRepository();
+    const owner = createProject({ slug: "pause-owner" });
+    const other = createProject({ slug: "pause-other" });
+    await projectRepository.create(owner);
+    await projectRepository.create(other);
+    const queue = createQueue({
+      projectId: owner.id,
+      name: "default",
+      concurrency: 1,
+      maxAttempts: 3,
+      timeoutMs: 30_000,
+      retryPolicy: { strategy: "fixed", baseDelayMs: 1_000 },
+      enabled: true,
+    });
+    await queueRepository.create(queue);
+    const app = buildApp({ projectRepository, queueRepository, jobRepository });
+    apps.push(app);
+
+    for (const projectId of [owner.id, owner.id]) {
+      const response = await app.inject({
+        method: "POST",
+        url: `/api/v1/projects/${projectId}/queues/${queue.id}/pause`,
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toMatchObject({ id: queue.id, status: QueueStatus.PAUSED, enabled: false });
+    }
+
+    const isolated = await app.inject({
+      method: "POST",
+      url: `/api/v1/projects/${other.id}/queues/${queue.id}/pause`,
+    });
+    expect(isolated.statusCode).toBe(404);
+    expect(isolated.json()).toEqual({
+      error: { code: "QUEUE_NOT_FOUND", message: "Queue not found", requestId: expect.any(String) },
+    });
+  });
+
+  it("uses existing not-found conventions for malformed pause identifiers", async () => {
+    const app = buildApp({
+      projectRepository: new InMemoryProjectRepository(),
+      queueRepository: new InMemoryQueueRepository(),
+      jobRepository,
+    });
+    apps.push(app);
+
+    const malformedProject = await app.inject({ method: "POST", url: "/api/v1/projects/nope/queues/nope/pause" });
+    expect(malformedProject.statusCode).toBe(404);
+    expect(malformedProject.json().error.code).toBe("PROJECT_NOT_FOUND");
+
+    const malformedQueue = await app.inject({
+      method: "POST",
+      url: "/api/v1/projects/prj_550e8400-e29b-41d4-a716-446655440000/queues/nope/pause",
+    });
+    expect(malformedQueue.statusCode).toBe(404);
+    expect(malformedQueue.json().error.code).toBe("QUEUE_NOT_FOUND");
   });
 
   it("retrieves a queue only through its project", async () => {

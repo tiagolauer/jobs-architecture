@@ -9,6 +9,9 @@ import { projectsMigration } from "../src/projects/infrastructure/projects-migra
 import { createQueue } from "../src/queues/domain/queue.js";
 import { PostgresQueueRepository } from "../src/queues/infrastructure/postgres-queue-repository.js";
 import { queuesMigration } from "../src/queues/infrastructure/queues-migration.js";
+import { queueStatusMigration } from "../src/queues/infrastructure/queue-status-migration.js";
+import { queueStatusValidationMigration } from "../src/queues/infrastructure/queue-status-validation-migration.js";
+import { QueueStatus } from "../src/queues/domain/queue-status.js";
 
 const TEST_TIMEOUT = 120_000;
 
@@ -21,7 +24,7 @@ describe("PostgresQueueRepository", () => {
   beforeAll(async () => {
     postgres = await createTestPostgres();
     database = createDatabase({ connectionString: postgres.connectionString });
-    await migrate(database, [projectsMigration, queuesMigration]);
+    await migrate(database, [projectsMigration, queuesMigration, queueStatusMigration, queueStatusValidationMigration]);
     projectRepository = new PostgresProjectRepository(database);
     queueRepository = new PostgresQueueRepository(database);
   }, TEST_TIMEOUT);
@@ -50,6 +53,15 @@ describe("PostgresQueueRepository", () => {
     await projectRepository.create(project);
     await expect(queueRepository.create(queue)).resolves.toEqual({ ok: true });
     await expect(queueRepository.findByIdAndProjectId(queue.id, project.id)).resolves.toEqual(queue);
+
+    await expect(queueRepository.setStatus(queue.id, project.id, QueueStatus.PAUSED)).resolves.toMatchObject({
+      status: QueueStatus.PAUSED,
+      enabled: false,
+    });
+    await expect(queueRepository.setStatus(queue.id, project.id, QueueStatus.PAUSED)).resolves.toMatchObject({
+      status: QueueStatus.PAUSED,
+      enabled: false,
+    });
   });
 
   it("enforces unique queue names within a project", async () => {

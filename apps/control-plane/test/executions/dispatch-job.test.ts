@@ -10,6 +10,9 @@ import type { OutboxRepository } from "../../src/shared/outbox/application/outbo
 import type { OutboxService } from "../../src/shared/outbox/application/outbox-service.js";
 import type { OutboxEvent } from "../../src/shared/outbox/domain/outbox-event.js";
 import { InMemoryJobEventRepository } from "../support/in-memory-job-event-repository.js";
+import type { QueueRepository } from "../../src/queues/application/queue-repository.js";
+import type { Queue } from "../../src/queues/domain/queue.js";
+import { QueueStatus } from "../../src/queues/domain/queue-status.js";
 
 class InMemoryJobRepository implements JobRepository {
   readonly jobs = new Map<string, Job>();
@@ -103,6 +106,28 @@ const job: Job = {
   createdAt: "2026-08-15T12:00:00.000Z",
 };
 
+const queue: Queue = {
+  id: job.queueId,
+  projectId: job.projectId,
+  name: "emails",
+  concurrency: 1,
+  maxAttempts: 1,
+  timeoutMs: 30_000,
+  retryPolicy: { strategy: "fixed", baseDelayMs: 0 },
+  status: QueueStatus.ACTIVE,
+  enabled: true,
+  createdAt: job.createdAt,
+};
+
+const queueRepository: QueueRepository = {
+  create: async () => ({ ok: true }),
+  findByIdAndProjectId: async (queueId, projectId) =>
+    queue.id === queueId && queue.projectId === projectId ? queue : undefined,
+  findByNameAndProjectId: async (name, projectId) =>
+    queue.name === name && queue.projectId === projectId ? queue : undefined,
+  setStatus: async () => queue,
+};
+
 describe("dispatchJob", () => {
   it("prefers a job timeout override over the queue timeout", () => {
     const dispatch = prepareExecutionDispatch({
@@ -124,8 +149,7 @@ describe("dispatchJob", () => {
 
     const result = await dispatchJob({
       job,
-      queueName: "emails",
-      timeoutMs: 30_000,
+      queueRepository,
       jobRepository,
       executionRepository,
       jobEventRepository,

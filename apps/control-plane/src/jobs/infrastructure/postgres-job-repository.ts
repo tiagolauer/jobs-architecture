@@ -8,6 +8,7 @@ import {
   IDEMPOTENCY_KEYS_TABLE,
 } from "./idempotency-migration.js";
 import { JOBS_TABLE } from "./jobs-migration.js";
+import { QUEUES_TABLE } from "../../queues/infrastructure/queues-migration.js";
 
 type JobRow = Readonly<{
   id: string;
@@ -157,11 +158,13 @@ export class PostgresJobRepository implements JobRepository {
 
   async claimDueRetry(now: string, database: DatabaseSession): Promise<Job | undefined> {
     const { rows } = await database.query<JobRow>(
-      `SELECT id, project_id, queue_id, type, payload, options, status, scheduled_at, next_attempt_at, created_at
-      FROM ${JOBS_TABLE}
-      WHERE status = 'retrying' AND next_attempt_at <= $1
-      ORDER BY next_attempt_at, id
-      FOR UPDATE SKIP LOCKED
+      `SELECT jobs.id, jobs.project_id, jobs.queue_id, jobs.type, jobs.payload, jobs.options, jobs.status,
+        jobs.scheduled_at, jobs.next_attempt_at, jobs.created_at
+      FROM ${JOBS_TABLE} AS jobs
+      JOIN ${QUEUES_TABLE} AS queues ON queues.id = jobs.queue_id
+      WHERE jobs.status = 'retrying' AND jobs.next_attempt_at <= $1 AND queues.status = 'ACTIVE'
+      ORDER BY jobs.next_attempt_at, jobs.id
+      FOR UPDATE OF jobs SKIP LOCKED
       LIMIT 1`,
       [now],
     );
@@ -171,11 +174,13 @@ export class PostgresJobRepository implements JobRepository {
 
   async claimDueScheduled(now: string, database: DatabaseSession): Promise<Job | undefined> {
     const { rows } = await database.query<JobRow>(
-      `SELECT id, project_id, queue_id, type, payload, options, status, scheduled_at, next_attempt_at, created_at
-      FROM ${JOBS_TABLE}
-      WHERE status = 'scheduled' AND scheduled_at <= $1
-      ORDER BY scheduled_at, id
-      FOR UPDATE SKIP LOCKED
+      `SELECT jobs.id, jobs.project_id, jobs.queue_id, jobs.type, jobs.payload, jobs.options, jobs.status,
+        jobs.scheduled_at, jobs.next_attempt_at, jobs.created_at
+      FROM ${JOBS_TABLE} AS jobs
+      JOIN ${QUEUES_TABLE} AS queues ON queues.id = jobs.queue_id
+      WHERE jobs.status = 'scheduled' AND jobs.scheduled_at <= $1 AND queues.status = 'ACTIVE'
+      ORDER BY jobs.scheduled_at, jobs.id
+      FOR UPDATE OF jobs SKIP LOCKED
       LIMIT 1`,
       [now],
     );
