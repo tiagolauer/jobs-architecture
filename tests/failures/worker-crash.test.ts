@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { isDockerAvailable } from "../../packages/testing/src/index.js";
@@ -20,12 +20,13 @@ const describeDocker = isDockerAvailable() ? describe : describe.skip;
 const LOCAL_TIMEOUT_MS = 3_000;
 const LEASE_DURATION_MS = 8_000;
 const WORKER_READY_TIMEOUT_MS = 15_000;
+const WORKER_STOP_TIMEOUT_MS = 5_000;
 const WORKSPACE_ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const VITEST_PATH = fileURLToPath(
   new URL("../../apps/control-plane/node_modules/vitest/vitest.mjs", import.meta.url),
 );
 const WORKER_FIXTURE_PATH = fileURLToPath(
-  new URL("../fixtures/timeout-worker-process.test.ts", import.meta.url),
+  new URL("../fixtures/timeout-worker-process.vitest.config.ts", import.meta.url),
 );
 
 const startWorkerProcess = (projectId: string, rabbitMqUrl: string) => {
@@ -36,6 +37,7 @@ const startWorkerProcess = (projectId: string, rabbitMqUrl: string) => {
     "--poolOptions.threads.singleThread",
     "--root",
     WORKSPACE_ROOT,
+    "--config",
     WORKER_FIXTURE_PATH,
     "--reporter=dot",
   ], {
@@ -45,34 +47,96 @@ const startWorkerProcess = (projectId: string, rabbitMqUrl: string) => {
   });
   let stderr = "";
   let exited = false;
+  const childPid = child.pid;
   type ExitResult = Readonly<{ exitedAt: number; error?: Error }>;
   child.stderr.setEncoding("utf8");
-  child.stderr.on("data", (chunk: string) => {
+  const onStderrData = (chunk: string) => {
     stderr += chunk;
-  });
+  };
+  child.stderr.on("data", onStderrData);
+  child.stdout.setEncoding("utf8");
+  let resolveReady: (() => void) | undefined;
   const readySignal = new Promise<void>((resolve) => {
-    child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => {
-      if (chunk.includes("READY")) {
-        resolve();
-      }
-    });
+    resolveReady = resolve;
   });
-  const exit = new Promise<ExitResult>((resolve) => {
-    child.once("error", (error) => {
-      exited = true;
-      resolve({ exitedAt: Date.now(), error });
-    });
-    child.once("exit", () => {
-      exited = true;
-      resolve({ exitedAt: Date.now() });
-    });
-  });
-  const terminate = async (): Promise<ExitResult> => {
-    if (!exited) {
-      child.kill("SIGKILL");
+  const onReadyData = (chunk: string) => {
+    if (chunk.includes("READY")) {
+      child.stdout.off("data", onReadyData);
+      resolveReady?.();
     }
-    return exit;
+  };
+  child.stdout.on("data", onReadyData);
+  const exit = new Promise<ExitResult>((resolve) => {
+    const onError = (error: Error) => {
+      exited = true;
+      child.stderr.off("data", onStderrData);
+      child.stdout.off("data", onReadyData);
+      child.off("exit", onExit);
+      resolve({ exitedAt: Date.now(), error });
+    };
+    const onExit = () => {
+      exited = true;
+      child.stderr.off("data", onStderrData);
+      child.stdout.off("data", onReadyData);
+      child.off("error", onError);
+      resolve({ exitedAt: Date.now() });
+    };
+    child.once("error", onError);
+    child.once("exit", onExit);
+  });
+  const processDetails = () => `PID ${childPid ?? "unknown"}; stderr: ${stderr || "<empty>"}`;
+  const waitForExit = async (): Promise<ExitResult> => {
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        exit,
+        new Promise<never>((_resolve, reject) => {
+          timeout = setTimeout(
+            () => reject(new Error(`Worker process did not stop within ${WORKER_STOP_TIMEOUT_MS}ms; ${processDetails()}`)),
+            WORKER_STOP_TIMEOUT_MS,
+          );
+        }),
+      ]);
+    } finally {
+      child.stdout.off("data", onReadyData);
+      if (timeout) {
+        clearTimeout(timeout);
+      }
+    }
+  };
+  const forceKillOnWindows = async (): Promise<Error | undefined> => {
+    if (process.platform !== "win32" || typeof childPid !== "number" || !Number.isSafeInteger(childPid) || childPid <= 0) {
+      return undefined;
+    }
+    return await new Promise<Error | undefined>((resolve) => {
+      execFile(
+        "taskkill.exe",
+        ["/PID", String(childPid), "/T", "/F"],
+        { timeout: WORKER_STOP_TIMEOUT_MS, windowsHide: true },
+        (error) => resolve(error ?? undefined),
+      );
+    });
+  };
+  const terminate = async (): Promise<ExitResult> => {
+    let killError: Error | undefined;
+    if (!exited) {
+      const killAccepted = child.kill("SIGKILL");
+      if (!killAccepted) {
+        killError = await forceKillOnWindows();
+      }
+    }
+    try {
+      return await waitForExit();
+    } catch (error) {
+      const fallbackError = await forceKillOnWindows();
+      try {
+        return await waitForExit();
+      } catch {
+        throw new Error(`Worker process termination timed out; ${processDetails()}`, {
+          cause: fallbackError ?? killError ?? error,
+        });
+      }
+    }
   };
   const ready = (async () => {
     let timeout: ReturnType<typeof setTimeout> | undefined;
@@ -91,7 +155,7 @@ const startWorkerProcess = (projectId: string, rabbitMqUrl: string) => {
       ]);
     } catch (error) {
       const result = await terminate();
-      throw new Error(`Worker process startup failed: ${stderr}`, {
+      throw new Error(`Worker process startup failed; ${processDetails()}`, {
         cause: result.error ?? error,
       });
     } finally {
