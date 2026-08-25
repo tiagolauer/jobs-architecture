@@ -156,6 +156,20 @@ export class PostgresJobRepository implements JobRepository {
     return rows[0] ? toJob(rows[0]) : undefined;
   }
 
+  async claimPendingByQueue(queueId: string, database: DatabaseSession): Promise<Job | undefined> {
+    const { rows } = await database.query<JobRow>(
+      `SELECT id, project_id, queue_id, type, payload, options, status, scheduled_at, next_attempt_at, created_at
+      FROM ${JOBS_TABLE}
+      WHERE queue_id = $1 AND status = 'pending'
+      ORDER BY created_at, id
+      FOR UPDATE
+      LIMIT 1`,
+      [queueId],
+    );
+
+    return rows[0] ? toJob(rows[0]) : undefined;
+  }
+
   async claimDueRetry(now: string, database: DatabaseSession): Promise<Job | undefined> {
     const { rows } = await database.query<JobRow>(
       `SELECT jobs.id, jobs.project_id, jobs.queue_id, jobs.type, jobs.payload, jobs.options, jobs.status,

@@ -75,6 +75,7 @@ const jobRepository: JobRepository = {
   createIdempotently: async (job) => ({ ok: true, job, created: true }),
   findById: async (): Promise<Job | undefined> => undefined,
   findByJobId: async (): Promise<Job | undefined> => undefined,
+  claimPendingByQueue: async (): Promise<Job | undefined> => undefined,
 };
 
 describe("queue HTTP routes", () => {

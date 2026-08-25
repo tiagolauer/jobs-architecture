@@ -53,8 +53,20 @@ const dispatchIfPending = async (
   jobRepository: JobRepository,
   executionCoordinator: ExecutionCoordinator,
 ): Promise<DispatchIfPendingResult> => {
-  if (job.status !== JobStatus.PENDING || queue.status === QueueStatus.PAUSED) {
+  if (job.status !== JobStatus.PENDING) {
     return { ok: true, job };
+  }
+
+  if (queue.status === QueueStatus.PAUSED) {
+    const persistedQueue = await queueLookup.getById(job.projectId, job.queueId);
+
+    if (!persistedQueue) {
+      throw new Error("Queue was not found before dispatch");
+    }
+
+    if (persistedQueue.status === QueueStatus.PAUSED) {
+      return { ok: true, job };
+    }
   }
 
   const dispatch = await executionCoordinator.dispatchJob(job);
@@ -74,6 +86,10 @@ const dispatchIfPending = async (
     }
 
     if (persistedJob.status === JobStatus.PENDING && persistedQueue.status === QueueStatus.PAUSED) {
+      return { ok: true, job: persistedJob };
+    }
+
+    if (persistedJob.status === JobStatus.QUEUED) {
       return { ok: true, job: persistedJob };
     }
 

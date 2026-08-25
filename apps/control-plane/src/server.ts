@@ -269,6 +269,7 @@ const app = buildApp({
   projectRepository,
   queueRepository,
   jobRepository,
+  jobEventRepository,
   executionRepository,
   outboxRepository,
   outboxService,

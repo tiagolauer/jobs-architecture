@@ -25,5 +25,10 @@ export interface QueueRepository {
     database?: DatabaseSession,
     options?: QueueReadOptions,
   ): Promise<Queue | undefined>;
-  setStatus(queueId: string, projectId: string, status: QueueStatus): Promise<Queue | undefined>;
+  setStatus(
+    queueId: string,
+    projectId: string,
+    status: QueueStatus,
+    database?: DatabaseSession,
+  ): Promise<Queue | undefined>;
 }

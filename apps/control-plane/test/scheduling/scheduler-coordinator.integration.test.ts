@@ -24,6 +24,7 @@ import { createProject } from "../../src/projects/domain/project.js";
 import { projectsMigration } from "../../src/projects/infrastructure/projects-migration.js";
 import { PostgresProjectRepository } from "../../src/projects/infrastructure/postgres-project-repository.js";
 import { createQueueLookup } from "../../src/queues/application/queue-lookup.js";
+import { resumeQueue } from "../../src/queues/application/resume-queue.js";
 import { createQueue } from "../../src/queues/domain/queue.js";
 import { queuesMigration } from "../../src/queues/infrastructure/queues-migration.js";
 import { PostgresQueueRepository } from "../../src/queues/infrastructure/postgres-queue-repository.js";
@@ -281,6 +282,48 @@ describeDocker("SchedulerCoordinator", () => {
     await expect(jobRepository.findById(project.id, activeJob.id)).resolves.toMatchObject({ status: JobStatus.QUEUED });
     await expect(executionRepository.listByJob(pausedJob.id)).resolves.toEqual([]);
     await expect(executionRepository.listByJob(activeJob.id)).resolves.toHaveLength(1);
+  }, TEST_TIMEOUT);
+
+  it("considers due scheduled jobs again after their queue resumes", async () => {
+    const project = createProject({ slug: "scheduled-resumed-queue" });
+    const queue = createQueue({
+      projectId: project.id,
+      name: "resumed",
+      concurrency: 1,
+      maxAttempts: 3,
+      timeoutMs: 1_000,
+      retryPolicy: { strategy: "fixed", baseDelayMs: 0 },
+      enabled: false,
+    });
+    const job = {
+      ...createJob({
+        projectId: project.id,
+        queueId: queue.id,
+        type: "demo.echo",
+        payload: {},
+        scheduledAt: new Date(NOW.getTime() - 60_000),
+      }),
+      status: JobStatus.SCHEDULED,
+    } as const;
+    await projectRepository.create(project);
+    await queueRepository.create(queue);
+    await jobRepository.create(job);
+
+    await expect(createCoordinator().runOnce(NOW)).resolves.toBe(0);
+    await expect(resumeQueue({
+      projectLookup,
+      queueRepository,
+      jobRepository,
+      executionRepository,
+      jobEventRepository,
+      outboxRepository,
+      outboxService,
+      projectId: project.id,
+      queueId: queue.id,
+    })).resolves.toMatchObject({ ok: true, dispatched: 0 });
+    await expect(createCoordinator().runOnce(NOW)).resolves.toBe(1);
+    await expect(jobRepository.findById(project.id, job.id)).resolves.toMatchObject({ status: JobStatus.QUEUED });
+    await expect(executionRepository.listByJob(job.id)).resolves.toHaveLength(1);
   }, TEST_TIMEOUT);
 
   it("keeps a scheduled job untouched when pause commits after claim", async () => {

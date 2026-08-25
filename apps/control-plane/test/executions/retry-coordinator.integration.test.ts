@@ -28,6 +28,8 @@ import { projectsMigration } from "../../src/projects/infrastructure/projects-mi
 import { PostgresProjectRepository } from "../../src/projects/infrastructure/postgres-project-repository.js";
 import { createQueue } from "../../src/queues/domain/queue.js";
 import { createQueueLookup } from "../../src/queues/application/queue-lookup.js";
+import { resumeQueue } from "../../src/queues/application/resume-queue.js";
+import { createProjectLookup } from "../../src/projects/application/project-lookup.js";
 import { queuesMigration } from "../../src/queues/infrastructure/queues-migration.js";
 import { PostgresQueueRepository } from "../../src/queues/infrastructure/postgres-queue-repository.js";
 import { QueueStatus } from "../../src/queues/domain/queue-status.js";
@@ -204,6 +206,27 @@ describeDocker("RetryCoordinator", () => {
     });
     await expect(executionRepository.listByJob(pausedJob.id)).resolves.toHaveLength(1);
     await expect(executionRepository.listByJob(activeJob.id)).resolves.toHaveLength(2);
+  }, TEST_TIMEOUT);
+
+  it("considers due retries again after their queue resumes", async () => {
+    const job = await createScenario("retry-resumed");
+    await queueRepository.setStatus(job.queueId, job.projectId, QueueStatus.PAUSED);
+
+    await expect(createCoordinator().runOnce(NOW)).resolves.toBe(0);
+    await expect(resumeQueue({
+      projectLookup: createProjectLookup(projectRepository),
+      queueRepository,
+      jobRepository,
+      executionRepository,
+      jobEventRepository,
+      outboxRepository,
+      outboxService,
+      projectId: job.projectId,
+      queueId: job.queueId,
+    })).resolves.toMatchObject({ ok: true, dispatched: 0 });
+    await expect(createCoordinator().runOnce(NOW)).resolves.toBe(1);
+    await expect(jobRepository.findById(job.projectId, job.id)).resolves.toMatchObject({ status: JobStatus.QUEUED });
+    await expect(executionRepository.listByJob(job.id)).resolves.toHaveLength(2);
   }, TEST_TIMEOUT);
 
   it("keeps a retrying job untouched when pause commits after claim", async () => {

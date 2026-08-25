@@ -6,6 +6,7 @@ import { sendError } from "../../shared/http/error-handler.js";
 import { createQueue } from "../application/create-queue.js";
 import { getQueue } from "../application/get-queue.js";
 import { pauseQueue } from "../application/pause-queue.js";
+import { resumeQueue, type ResumeQueueDependencies } from "../application/resume-queue.js";
 import type { QueueRepository } from "../application/queue-repository.js";
 import type { RetryStrategy } from "../domain/retry-policy.js";
 
@@ -29,6 +30,7 @@ type CreateQueueBody = Readonly<{
 type RegisterQueueRoutesDependencies = Readonly<{
   projectLookup: ProjectLookup;
   queueRepository: QueueRepository;
+  resumeDependencies?: ResumeQueueDependencies;
 }>;
 
 const queueBodySchema = {
@@ -55,7 +57,7 @@ const queueBodySchema = {
 
 export const registerQueueRoutes = (
   app: FastifyInstance,
-  { projectLookup, queueRepository }: RegisterQueueRoutesDependencies,
+  { projectLookup, queueRepository, resumeDependencies }: RegisterQueueRoutesDependencies,
 ): void => {
   app.post<{ Params: QueueParams; Body: CreateQueueBody }>(
     "/api/v1/projects/:projectId/queues",
@@ -127,4 +129,31 @@ export const registerQueueRoutes = (
       return result.queue;
     },
   );
+
+  if (resumeDependencies) {
+    app.post<{ Params: QueueParams }>(
+      "/api/v1/projects/:projectId/queues/:queueId/resume",
+      async (request, reply) => {
+        if (!isResourceId(request.params.projectId, "prj")) {
+          return sendError(request, reply, 404, "PROJECT_NOT_FOUND");
+        }
+
+        if (!request.params.queueId || !isResourceId(request.params.queueId, "que")) {
+          return sendError(request, reply, 404, "QUEUE_NOT_FOUND");
+        }
+
+        const result = await resumeQueue({
+          ...resumeDependencies,
+          projectId: request.params.projectId,
+          queueId: request.params.queueId,
+        });
+
+        if (!result.ok) {
+          return sendError(request, reply, 404, result.error);
+        }
+
+        return result.queue;
+      },
+    );
+  }
 };
