@@ -200,7 +200,11 @@ describeDocker("transactional dispatch", () => {
       expect(persistedJob?.status).toBe(JobStatus.CANCELLED);
       expect(executions).toEqual([]);
       expect(outbox.rows[0]!.count).toBe("0");
-      expect(dispatchResult).toEqual({ ok: false, error: "JOB_NOT_DISPATCHABLE" });
+      expect(dispatchResult).toMatchObject({
+        ok: false,
+        error: "JOB_STATE_CHANGED",
+        job: { id: job.id, status: JobStatus.CANCELLED },
+      });
     } else {
       expect(cancelResult).toEqual({ ok: false, error: "JOB_NOT_CANCELLABLE" });
       expect(persistedJob?.status).toBe(JobStatus.QUEUED);
@@ -257,7 +261,11 @@ describeDocker("transactional dispatch", () => {
     });
     releaseDispatch.resolve();
 
-    await expect(dispatching).resolves.toEqual({ ok: false, error: "JOB_NOT_DISPATCHABLE" });
+    await expect(dispatching).resolves.toMatchObject({
+      ok: false,
+      error: "QUEUE_PAUSED",
+      job: { id: job.id, status: JobStatus.PENDING },
+    });
     expect(paused).toMatchObject({ ok: true, queue: { status: QueueStatus.PAUSED } });
     await expect(jobRepository.findById(project.id, job.id)).resolves.toMatchObject({ status: JobStatus.PENDING });
     await expect(executionRepository.listByJob(job.id)).resolves.toEqual([]);

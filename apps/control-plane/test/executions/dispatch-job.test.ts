@@ -157,7 +157,11 @@ describe("dispatchJob", () => {
       outboxService,
     });
 
-    expect(result).toMatchObject({ ok: true, executionId: expect.stringMatching(/^exe_/) });
+    expect(result).toMatchObject({
+      ok: true,
+      executionId: expect.stringMatching(/^exe_/),
+      job: { status: "queued" },
+    });
 
     if (!result.ok) {
       throw new Error("Job dispatch should succeed");
@@ -210,5 +214,40 @@ describe("dispatchJob", () => {
         lastError: null,
       },
     ]);
+  });
+
+  it("returns the current pending job when the locked queue is paused", async () => {
+    const jobRepository = new InMemoryJobRepository();
+    await jobRepository.create(job);
+    const pausedQueueRepository: QueueRepository = {
+      ...queueRepository,
+      findByIdAndProjectId: async () => ({ ...queue, status: QueueStatus.PAUSED, enabled: false }),
+    };
+
+    await expect(dispatchJob({
+      job,
+      queueRepository: pausedQueueRepository,
+      jobRepository,
+      executionRepository: new InMemoryExecutionRepository(),
+      jobEventRepository: new InMemoryJobEventRepository(),
+      outboxRepository: new InMemoryOutboxRepository(),
+      outboxService: new InMemoryOutboxService(),
+    })).resolves.toEqual({ ok: false, error: "QUEUE_PAUSED", job });
+  });
+
+  it("returns the current persisted job when another dispatcher wins the transition", async () => {
+    const jobRepository = new InMemoryJobRepository();
+    const queuedJob = { ...job, status: "queued" } as const;
+    await jobRepository.create(queuedJob);
+
+    await expect(dispatchJob({
+      job,
+      queueRepository,
+      jobRepository,
+      executionRepository: new InMemoryExecutionRepository(),
+      jobEventRepository: new InMemoryJobEventRepository(),
+      outboxRepository: new InMemoryOutboxRepository(),
+      outboxService: new InMemoryOutboxService(),
+    })).resolves.toEqual({ ok: false, error: "JOB_STATE_CHANGED", job: queuedJob });
   });
 });

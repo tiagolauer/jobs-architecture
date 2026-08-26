@@ -158,7 +158,11 @@ class InMemoryOutboxService implements OutboxService {
 }
 
 const executionCoordinator: ExecutionCoordinator = {
-  dispatchJob: async () => ({ ok: true, executionId: "exe_550e8400-e29b-41d4-a716-446655440000" }),
+  dispatchJob: async (job) => ({
+    ok: true,
+    executionId: "exe_550e8400-e29b-41d4-a716-446655440000",
+    job,
+  }),
 };
 
 describe("job HTTP routes", () => {
@@ -259,7 +263,11 @@ describe("job HTTP routes", () => {
         dispatchJob: async (job) => {
           dispatchedJobIds.push(job.id);
 
-          return { ok: true, executionId: "exe_550e8400-e29b-41d4-a716-446655440000" };
+          return {
+            ok: true,
+            executionId: "exe_550e8400-e29b-41d4-a716-446655440000",
+            job: { ...job, status: JobStatus.QUEUED },
+          };
         },
       },
     });

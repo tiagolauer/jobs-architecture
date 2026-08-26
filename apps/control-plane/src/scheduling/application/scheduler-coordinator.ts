@@ -9,11 +9,15 @@ import type { OutboxRepository } from "../../shared/outbox/application/outbox-re
 import type { OutboxService } from "../../shared/outbox/application/outbox-service.js";
 import { promoteDueScheduledJob } from "../domain/scheduling-policy.js";
 import { QueueStatus } from "../../queues/domain/queue-status.js";
+import type { Queue } from "../../queues/domain/queue.js";
 
 const DEFAULT_POLL_INTERVAL_MS = 1_000;
 const DEFAULT_BATCH_SIZE = 100;
 
-type SchedulerJobRepository = Pick<JobRepository, "transitionStatus"> & Readonly<{
+type SchedulerJobRepository = Pick<
+  JobRepository,
+  "claimPendingForActiveQueue" | "findPendingCandidateForActiveQueue" | "transitionStatus"
+> & Readonly<{
   claimDueScheduled: (now: string, database: DatabaseSession) => Promise<Job | undefined>;
 }>;
 
@@ -34,6 +38,7 @@ export class SchedulerCoordinator {
   private readonly batchSize: number;
   private interval: ReturnType<typeof setInterval> | undefined;
   private activeRun: Promise<number> | undefined;
+  private preferPending = true;
 
   constructor(private readonly input: SchedulerCoordinatorInput) {
     this.pollIntervalMs = input.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
@@ -41,44 +46,84 @@ export class SchedulerCoordinator {
   }
 
   runOnce(now = new Date()): Promise<number> {
+    const preferPending = this.preferPending;
+    this.preferPending = !preferPending;
+
     return this.input.outboxService.transaction(async (database) => {
-      const scheduledJob = await this.input.jobRepository.claimDueScheduled(now.toISOString(), database);
+      const dispatched = preferPending
+        ? await this.dispatchPending(database) || await this.dispatchScheduled(now, database)
+        : await this.dispatchScheduled(now, database) || await this.dispatchPending(database);
 
-      if (!scheduledJob) {
-        return 0;
-      }
-
-      const job = promoteDueScheduledJob(scheduledJob, now);
-      const queue = await this.input.queueLookup.getById(job.projectId, job.queueId, database, { forUpdate: true });
-
-      if (!queue) {
-        throw new Error(`Queue not found: ${job.queueId}`);
-      }
-
-      if (queue.status === QueueStatus.PAUSED) {
-        return 0;
-      }
-
-      const dispatch = prepareExecutionDispatch({ job, queueName: queue.name, timeoutMs: queue.timeoutMs });
-
-      const queuedJob = await this.input.jobRepository.transitionStatus(
-        scheduledJob.projectId,
-        scheduledJob.id,
-        [scheduledJob.status],
-        dispatch.queuedJob.status,
-        database,
-      );
-
-      if (!queuedJob) {
-        return 0;
-      }
-
-      await this.input.executionRepository.create(dispatch.dispatchedExecution, database);
-      await this.input.jobEventRepository.create(dispatch.jobEvent, database);
-      await this.input.outboxRepository.create(dispatch.event, database);
-
-      return 1;
+      return dispatched ? 1 : 0;
     });
+  }
+
+  private async dispatchPending(database: DatabaseSession): Promise<boolean> {
+    const candidate = await this.input.jobRepository.findPendingCandidateForActiveQueue(database);
+
+    if (!candidate) {
+      return false;
+    }
+
+    const queue = await this.getActiveQueue(candidate, database);
+
+    if (!queue) {
+      return false;
+    }
+
+    const job = await this.input.jobRepository.claimPendingForActiveQueue(candidate.id, database);
+
+    return job ? this.persistDispatch(job, job, queue, database) : false;
+  }
+
+  private async dispatchScheduled(now: Date, database: DatabaseSession): Promise<boolean> {
+    const claimedJob = await this.input.jobRepository.claimDueScheduled(now.toISOString(), database);
+
+    if (!claimedJob) {
+      return false;
+    }
+
+    const queue = await this.getActiveQueue(claimedJob, database);
+
+    return queue
+      ? this.persistDispatch(claimedJob, promoteDueScheduledJob(claimedJob, now), queue, database)
+      : false;
+  }
+
+  private async getActiveQueue(job: Job, database: DatabaseSession): Promise<Queue | undefined> {
+    const queue = await this.input.queueLookup.getById(job.projectId, job.queueId, database, { forUpdate: true });
+
+    if (!queue) {
+      throw new Error(`Queue not found: ${job.queueId}`);
+    }
+
+    return queue.status === QueueStatus.ACTIVE ? queue : undefined;
+  }
+
+  private async persistDispatch(
+    claimedJob: Job,
+    job: Job,
+    queue: Queue,
+    database: DatabaseSession,
+  ): Promise<boolean> {
+    const dispatch = prepareExecutionDispatch({ job, queueName: queue.name, timeoutMs: queue.timeoutMs });
+    const queuedJob = await this.input.jobRepository.transitionStatus(
+      claimedJob.projectId,
+      claimedJob.id,
+      [claimedJob.status],
+      dispatch.queuedJob.status,
+      database,
+    );
+
+    if (!queuedJob) {
+      return false;
+    }
+
+    await this.input.executionRepository.create(dispatch.dispatchedExecution, database);
+    await this.input.jobEventRepository.create(dispatch.jobEvent, database);
+    await this.input.outboxRepository.create(dispatch.event, database);
+
+    return true;
   }
 
   start(): void {

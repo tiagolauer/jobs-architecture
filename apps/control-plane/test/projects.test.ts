@@ -46,7 +46,8 @@ const jobRepository: JobRepository = {
   createIdempotently: async (job) => ({ ok: true, job, created: true }),
   findById: async (): Promise<Job | undefined> => undefined,
   findByJobId: async (): Promise<Job | undefined> => undefined,
-  claimPendingByQueue: async (): Promise<Job | undefined> => undefined,
+  findPendingCandidateForActiveQueue: async (): Promise<Job | undefined> => undefined,
+  claimPendingForActiveQueue: async (): Promise<Job | undefined> => undefined,
 };
 
 describe("projects", () => {

@@ -223,7 +223,7 @@ describeDocker("RetryCoordinator", () => {
       outboxService,
       projectId: job.projectId,
       queueId: job.queueId,
-    })).resolves.toMatchObject({ ok: true, dispatched: 0 });
+    })).resolves.toMatchObject({ ok: true, queue: { status: QueueStatus.ACTIVE } });
     await expect(createCoordinator().runOnce(NOW)).resolves.toBe(1);
     await expect(jobRepository.findById(job.projectId, job.id)).resolves.toMatchObject({ status: JobStatus.QUEUED });
     await expect(executionRepository.listByJob(job.id)).resolves.toHaveLength(2);

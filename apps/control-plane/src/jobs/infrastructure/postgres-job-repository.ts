@@ -156,15 +156,29 @@ export class PostgresJobRepository implements JobRepository {
     return rows[0] ? toJob(rows[0]) : undefined;
   }
 
-  async claimPendingByQueue(queueId: string, database: DatabaseSession): Promise<Job | undefined> {
+  async findPendingCandidateForActiveQueue(database: DatabaseSession): Promise<Job | undefined> {
     const { rows } = await database.query<JobRow>(
-      `SELECT id, project_id, queue_id, type, payload, options, status, scheduled_at, next_attempt_at, created_at
-      FROM ${JOBS_TABLE}
-      WHERE queue_id = $1 AND status = 'pending'
-      ORDER BY created_at, id
-      FOR UPDATE
+      `SELECT jobs.id, jobs.project_id, jobs.queue_id, jobs.type, jobs.payload, jobs.options, jobs.status,
+        jobs.scheduled_at, jobs.next_attempt_at, jobs.created_at
+      FROM ${JOBS_TABLE} AS jobs
+      JOIN ${QUEUES_TABLE} AS queues ON queues.id = jobs.queue_id
+      WHERE jobs.status = 'pending' AND queues.status = 'ACTIVE'
+      ORDER BY jobs.created_at, jobs.id
       LIMIT 1`,
-      [queueId],
+    );
+
+    return rows[0] ? toJob(rows[0]) : undefined;
+  }
+
+  async claimPendingForActiveQueue(jobId: string, database: DatabaseSession): Promise<Job | undefined> {
+    const { rows } = await database.query<JobRow>(
+      `SELECT jobs.id, jobs.project_id, jobs.queue_id, jobs.type, jobs.payload, jobs.options, jobs.status,
+        jobs.scheduled_at, jobs.next_attempt_at, jobs.created_at
+      FROM ${JOBS_TABLE} AS jobs
+      JOIN ${QUEUES_TABLE} AS queues ON queues.id = jobs.queue_id
+      WHERE jobs.id = $1 AND jobs.status = 'pending' AND queues.status = 'ACTIVE'
+      FOR UPDATE OF jobs SKIP LOCKED`,
+      [jobId],
     );
 
     return rows[0] ? toJob(rows[0]) : undefined;

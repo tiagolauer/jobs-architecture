@@ -109,13 +109,8 @@ export class PostgresQueueRepository implements QueueRepository {
     return rows[0] ? toQueue(rows[0]) : undefined;
   }
 
-  async setStatus(
-    queueId: string,
-    projectId: string,
-    status: QueueStatusValue,
-    database: DatabaseSession = this.database,
-  ): Promise<Queue | undefined> {
-    const { rows } = await database.query<QueueRow>(
+  async setStatus(queueId: string, projectId: string, status: QueueStatusValue): Promise<Queue | undefined> {
+    const { rows } = await this.database.query<QueueRow>(
       `UPDATE ${QUEUES_TABLE}
       SET enabled = $3
       WHERE id = $1 AND project_id = $2

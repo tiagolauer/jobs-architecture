@@ -65,11 +65,12 @@ class InMemoryExecutionCoordinator implements ExecutionCoordinator {
 
   constructor(private readonly jobRepository: InMemoryJobRepository) {}
 
-  async dispatchJob(job: Job): Promise<Readonly<{ ok: true; executionId: string }>> {
+  async dispatchJob(job: Job): Promise<Readonly<{ ok: true; executionId: string; job: Job }>> {
     this.dispatchedJobIds.push(job.id);
-    await this.jobRepository.save({ ...job, status: JobStatus.QUEUED });
+    const queuedJob = { ...job, status: JobStatus.QUEUED } as const;
+    await this.jobRepository.save(queuedJob);
 
-    return { ok: true, executionId: "exe_550e8400-e29b-41d4-a716-446655440000" };
+    return { ok: true, executionId: "exe_550e8400-e29b-41d4-a716-446655440000", job: queuedJob };
   }
 }
 
@@ -186,7 +187,6 @@ describe("submitJob", () => {
 
   it("persists an immediate job as pending without dispatching while its queue is paused", async () => {
     const jobRepository = new InMemoryJobRepository();
-    const executionCoordinator = new InMemoryExecutionCoordinator(jobRepository);
     const pausedQueue = { ...queue, status: QueueStatus.PAUSED, enabled: false } as const;
     const pausedQueueLookup: QueueLookup = {
       getById: async () => pausedQueue,
@@ -196,45 +196,41 @@ describe("submitJob", () => {
       projectLookup,
       queueLookup: pausedQueueLookup,
       jobRepository,
-      executionCoordinator,
+      executionCoordinator: { dispatchJob: async (job) => ({ ok: false, error: "QUEUE_PAUSED", job }) },
       job: { projectId: project.id, queueName: pausedQueue.name, payload: { recipient: "ada@example.com" } },
     });
 
     expect(result).toMatchObject({ ok: true, job: { status: JobStatus.PENDING } });
-    expect(executionCoordinator.dispatchedJobIds).toEqual([]);
   });
 
-  it("accepts a persisted pending job when its queue pauses before dispatch", async () => {
+  it("accepts the current queued job when another dispatcher wins", async () => {
     const jobRepository = new InMemoryJobRepository();
-    const pausedQueue = { ...queue, status: QueueStatus.PAUSED, enabled: false } as const;
-    let lookupCount = 0;
-    const racingQueueLookup: QueueLookup = {
-      getById: async () => pausedQueue,
-      getByName: async () => {
-        lookupCount += 1;
-        return lookupCount === 1 ? queue : pausedQueue;
-      },
-    };
     const result = await submitJob({
       projectLookup,
-      queueLookup: racingQueueLookup,
+      queueLookup,
       jobRepository,
-      executionCoordinator: { dispatchJob: async () => ({ ok: false, error: "JOB_NOT_DISPATCHABLE" }) },
+      executionCoordinator: {
+        dispatchJob: async (job) => ({
+          ok: false,
+          error: "JOB_STATE_CHANGED",
+          job: { ...job, status: JobStatus.QUEUED },
+        }),
+      },
       job: { projectId: project.id, queueName: queue.name, payload: {} },
     });
 
-    expect(result).toMatchObject({ ok: true, job: { status: JobStatus.PENDING } });
+    expect(result).toMatchObject({ ok: true, job: { status: JobStatus.QUEUED } });
     expect(jobRepository.jobs.size).toBe(1);
   });
 
-  it("does not mask a dispatch refusal while the persisted state remains active", async () => {
+  it("does not mask a state-change refusal that remains pending", async () => {
     const jobRepository = new InMemoryJobRepository();
 
     await expect(submitJob({
       projectLookup,
       queueLookup,
       jobRepository,
-      executionCoordinator: { dispatchJob: async () => ({ ok: false, error: "JOB_NOT_DISPATCHABLE" }) },
+      executionCoordinator: { dispatchJob: async (job) => ({ ok: false, error: "JOB_STATE_CHANGED", job }) },
       job: { projectId: project.id, queueName: queue.name, payload: {} },
     })).resolves.toEqual({ ok: false, error: "JOB_NOT_DISPATCHABLE" });
   });

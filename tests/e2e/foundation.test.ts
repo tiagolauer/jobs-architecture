@@ -47,7 +47,13 @@ describeDocker("Control Plane foundation (requires Docker: PostgreSQL)", () => {
       projectRepository,
       queueRepository,
       jobRepository,
-      executionCoordinator: { dispatchJob: async () => ({ ok: true, executionId: "exe_foundation" }) },
+      executionCoordinator: {
+        dispatchJob: async (job) => ({
+          ok: true,
+          executionId: "exe_foundation",
+          job,
+        }),
+      },
     });
     await app.ready();
   }, TEST_TIMEOUT);

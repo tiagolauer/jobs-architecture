@@ -34,6 +34,10 @@ import {
   SCHEDULED_JOBS_DUE_INDEX,
   scheduledJobsDueIndexMigration,
 } from "../../src/scheduling/infrastructure/scheduled-jobs-due-index-migration.js";
+import {
+  PENDING_JOBS_ACTIVE_INDEX,
+  pendingJobsActiveIndexMigration,
+} from "../../src/scheduling/infrastructure/pending-jobs-active-index-migration.js";
 import { createDatabase } from "../../src/shared/database/factory.js";
 import { migrate } from "../../src/shared/database/migrate.js";
 import type { Database } from "../../src/shared/database/types.js";
@@ -80,6 +84,7 @@ describeDocker("SchedulerCoordinator", () => {
       queuesMigration,
       jobsMigration,
       scheduledJobsDueIndexMigration,
+      pendingJobsActiveIndexMigration,
       jobRetryLifecycleMigration,
       jobCancellationMigration,
       jobCancellationValidationMigration,
@@ -175,6 +180,22 @@ describeDocker("SchedulerCoordinator", () => {
       await client.query("RESET enable_seqscan");
       client.release();
     }
+  });
+
+  it("indexes pending jobs in deterministic claim order", async () => {
+    if (!database) {
+      throw new Error("Scheduler database was not initialized");
+    }
+
+    const { rows } = await database.query<{ indexdef: string; indexname: string }>(
+      "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = current_schema() AND indexname = $1",
+      [PENDING_JOBS_ACTIVE_INDEX],
+    );
+
+    expect(rows).toEqual([{
+      indexname: PENDING_JOBS_ACTIVE_INDEX,
+      indexdef: expect.stringContaining("(created_at, id) WHERE (status = 'pending'::text)"),
+    }]);
   });
 
   it("dispatches each persisted due job exactly once across concurrent and restarted coordinators", async () => {
@@ -320,10 +341,55 @@ describeDocker("SchedulerCoordinator", () => {
       outboxService,
       projectId: project.id,
       queueId: queue.id,
-    })).resolves.toMatchObject({ ok: true, dispatched: 0 });
+    })).resolves.toMatchObject({ ok: true, queue: { status: QueueStatus.ACTIVE } });
     await expect(createCoordinator().runOnce(NOW)).resolves.toBe(1);
     await expect(jobRepository.findById(project.id, job.id)).resolves.toMatchObject({ status: JobStatus.QUEUED });
     await expect(executionRepository.listByJob(job.id)).resolves.toHaveLength(1);
+  }, TEST_TIMEOUT);
+
+  it("alternates pending and due scheduled work under continuous pending load", async () => {
+    const project = createProject({ slug: "scheduler-fairness" });
+    const queue = createQueue({
+      projectId: project.id,
+      name: "fair",
+      concurrency: 1,
+      maxAttempts: 3,
+      timeoutMs: 1_000,
+      retryPolicy: { strategy: "fixed", baseDelayMs: 0 },
+      enabled: true,
+    });
+    const pendingJobs = [0, 1].map((index) => createJob({
+      projectId: project.id,
+      queueId: queue.id,
+      type: "demo.echo",
+      payload: { index },
+    }));
+    const scheduledJob = {
+      ...createJob({
+        projectId: project.id,
+        queueId: queue.id,
+        type: "demo.echo",
+        payload: { scheduled: true },
+        scheduledAt: new Date(NOW.getTime() - 60_000),
+      }),
+      status: JobStatus.SCHEDULED,
+    } as const;
+    await projectRepository.create(project);
+    await queueRepository.create(queue);
+    await Promise.all([...pendingJobs, scheduledJob].map((job) => jobRepository.create(job)));
+    const coordinator = createCoordinator();
+
+    await expect(coordinator.runOnce(NOW)).resolves.toBe(1);
+    await expect(jobRepository.findById(project.id, scheduledJob.id)).resolves.toMatchObject({
+      status: JobStatus.SCHEDULED,
+    });
+    await expect(coordinator.runOnce(NOW)).resolves.toBe(1);
+    await expect(jobRepository.findById(project.id, scheduledJob.id)).resolves.toMatchObject({
+      status: JobStatus.QUEUED,
+    });
+    const remainingPending = await Promise.all(pendingJobs.map((job) => jobRepository.findById(project.id, job.id)));
+    expect(remainingPending.filter((job) => job?.status === JobStatus.PENDING)).toHaveLength(1);
+    await expect(coordinator.runOnce(NOW)).resolves.toBe(1);
   }, TEST_TIMEOUT);
 
   it("keeps a scheduled job untouched when pause commits after claim", async () => {
@@ -358,6 +424,10 @@ describeDocker("SchedulerCoordinator", () => {
     const releaseClaim = createDeferred();
     const coordinator = new SchedulerCoordinator({
       jobRepository: {
+        findPendingCandidateForActiveQueue: (transaction) =>
+          jobRepository.findPendingCandidateForActiveQueue(transaction),
+        claimPendingForActiveQueue: (jobId, transaction) =>
+          jobRepository.claimPendingForActiveQueue(jobId, transaction),
         transitionStatus: (ownerProjectId, jobId, expectedStatuses, status, transaction) =>
           jobRepository.transitionStatus(ownerProjectId, jobId, expectedStatuses, status, transaction),
         claimDueScheduled: async (now, transaction) => {
@@ -411,6 +481,10 @@ describeDocker("SchedulerCoordinator", () => {
     const cancellationAttempted = createDeferred();
     const coordinator = new SchedulerCoordinator({
       jobRepository: {
+        findPendingCandidateForActiveQueue: (database) =>
+          jobRepository.findPendingCandidateForActiveQueue(database),
+        claimPendingForActiveQueue: (jobId, database) =>
+          jobRepository.claimPendingForActiveQueue(jobId, database),
         transitionStatus: (ownerProjectId, jobId, expectedStatuses, status, database) =>
           jobRepository.transitionStatus(ownerProjectId, jobId, expectedStatuses, status, database),
         claimDueScheduled: async (now, database) => {

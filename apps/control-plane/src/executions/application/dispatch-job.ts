@@ -26,8 +26,8 @@ export type DispatchJobInput = Readonly<{
 }>;
 
 export type DispatchJobResult =
-  | Readonly<{ ok: false; error: "JOB_NOT_DISPATCHABLE" }>
-  | Readonly<{ ok: true; executionId: string }>;
+  | Readonly<{ ok: false; error: "QUEUE_PAUSED" | "JOB_STATE_CHANGED"; job: Job }>
+  | Readonly<{ ok: true; executionId: string; job: Job }>;
 
 export type PrepareExecutionDispatchInput = Readonly<{
   job: Job;
@@ -99,11 +99,21 @@ export const dispatchJob = async ({
   outboxRepository,
   outboxService,
 }: DispatchJobInput): Promise<DispatchJobResult> => {
-  const dispatched = await outboxService.transaction(async (database) => {
+  return outboxService.transaction(async (database) => {
     const queue = await queueRepository.findByIdAndProjectId(job.queueId, job.projectId, database, { forUpdate: true });
 
-    if (!queue || queue.status === QueueStatus.PAUSED) {
-      return undefined;
+    if (!queue) {
+      throw new Error(`Queue not found during dispatch: ${job.queueId}`);
+    }
+
+    if (queue.status === QueueStatus.PAUSED) {
+      const currentJob = await jobRepository.findByJobId(job.id, database);
+
+      if (!currentJob || currentJob.projectId !== job.projectId) {
+        throw new Error(`Job not found during dispatch: ${job.id}`);
+      }
+
+      return { ok: false, error: "QUEUE_PAUSED", job: currentJob };
     }
 
     const { execution, queuedJob, dispatchedExecution, event, jobEvent } = prepareExecutionDispatch({
@@ -120,17 +130,19 @@ export const dispatchJob = async ({
     );
 
     if (!transitionedJob) {
-      return undefined;
+      const currentJob = await jobRepository.findByJobId(job.id, database);
+
+      if (!currentJob || currentJob.projectId !== job.projectId) {
+        throw new Error(`Job not found after dispatch transition refusal: ${job.id}`);
+      }
+
+      return { ok: false, error: "JOB_STATE_CHANGED", job: currentJob };
     }
 
     await executionRepository.create(dispatchedExecution, database);
     await jobEventRepository.create(jobEvent, database);
     await outboxRepository.create(event, database);
 
-    return execution.id;
+    return { ok: true, executionId: execution.id, job: transitionedJob };
   });
-
-  return dispatched
-    ? { ok: true, executionId: dispatched }
-    : { ok: false, error: "JOB_NOT_DISPATCHABLE" };
 };

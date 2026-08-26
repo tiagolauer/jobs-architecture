@@ -1,6 +1,5 @@
 import Fastify from "fastify";
 import type { JobRepository } from "./jobs/application/job-repository.js";
-import type { JobEventRepository } from "./jobs/application/job-event-repository.js";
 import type { ExecutionCoordinator } from "./executions/application/execution-coordinator.js";
 import type { ExecutionRepository } from "./executions/application/execution-repository.js";
 import { registerExecutionRoutes } from "./executions/http/execution-routes.js";
@@ -19,7 +18,6 @@ type BuildAppDependencies = Readonly<{
   projectRepository: ProjectRepository;
   queueRepository: QueueRepository;
   jobRepository: JobRepository;
-  jobEventRepository?: JobEventRepository;
   executionRepository?: ExecutionRepository;
   executionCoordinator?: ExecutionCoordinator;
   outboxRepository?: OutboxRepository;
@@ -30,7 +28,6 @@ export const buildApp = ({
   projectRepository,
   queueRepository,
   jobRepository,
-  jobEventRepository,
   executionRepository,
   executionCoordinator,
   outboxRepository,
@@ -50,18 +47,7 @@ export const buildApp = ({
   registerProjectRoutes(app, projectRepository);
   const projectLookup = createProjectLookup(projectRepository);
   const queueLookup = createQueueLookup(queueRepository);
-  const resumeDependencies = executionRepository && jobEventRepository && outboxRepository && outboxService
-    ? {
-        projectLookup,
-        queueRepository,
-        jobRepository,
-        executionRepository,
-        jobEventRepository,
-        outboxRepository,
-        outboxService,
-      }
-    : undefined;
-  registerQueueRoutes(app, { projectLookup, queueRepository, resumeDependencies });
+  registerQueueRoutes(app, { projectLookup, queueRepository });
   registerJobRoutes(app, {
     projectLookup,
     queueLookup,
