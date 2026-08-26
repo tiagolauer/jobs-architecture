@@ -152,6 +152,50 @@ class InMemoryWorkerTransport implements WorkerTransport {
   }
 }
 
+class StartupGateTransport extends InMemoryWorkerTransport {
+  connectCalls = 0;
+  closeCalls = 0;
+  readonly activeRoutingKeys = new Set<string>();
+  private firstSubscription = true;
+  private releaseFirstSubscription: (() => void) | undefined;
+  private resolveFirstSubscriptionStarted: (() => void) | undefined;
+  readonly firstSubscriptionStarted = new Promise<void>((resolve) => {
+    this.resolveFirstSubscriptionStarted = resolve;
+  });
+  private readonly firstSubscriptionReleased = new Promise<void>((resolve) => {
+    this.releaseFirstSubscription = resolve;
+  });
+
+  override async connect(): Promise<void> {
+    this.connectCalls += 1;
+    await super.connect();
+  }
+
+  override async subscribe<TPayload>(subscription: Subscription<TPayload>): Promise<() => Promise<void>> {
+    if (this.firstSubscription) {
+      this.firstSubscription = false;
+      this.resolveFirstSubscriptionStarted?.();
+      await this.firstSubscriptionReleased;
+    }
+    const unsubscribe = await super.subscribe(subscription);
+    this.activeRoutingKeys.add(subscription.routingKey);
+    return async () => {
+      this.activeRoutingKeys.delete(subscription.routingKey);
+      await unsubscribe();
+    };
+  }
+
+  override async close(): Promise<void> {
+    this.closeCalls += 1;
+    this.activeRoutingKeys.clear();
+    await super.close();
+  }
+
+  releaseStartup(): void {
+    this.releaseFirstSubscription?.();
+  }
+}
+
 const requestedExecution: ExecutionRequestedPayload = {
   executionId: "exe_001",
   jobId: "job_001",
@@ -188,6 +232,30 @@ describe("worker runtime", () => {
       capabilities: ["email.send"],
       runtimeVersion: process.version,
     });
+  });
+
+  it("finishes startup before a concurrent shutdown without reopening transport or leaving consumers", async () => {
+    const transport = new StartupGateTransport();
+    const worker = createWorker({
+      projectId: "prj_startup_shutdown",
+      name: "startup-shutdown-worker",
+      queues: ["default"],
+      transport,
+    });
+
+    const startup = worker.start();
+    await transport.firstSubscriptionStarted;
+    const shutdown = worker.shutdown();
+    const concurrentStartup = worker.start();
+    transport.releaseStartup();
+
+    await expect(concurrentStartup).rejects.toThrow("Worker is draining");
+    await Promise.all([startup, shutdown]);
+
+    expect(worker.state()).toBe("STOPPED");
+    expect(transport.connectCalls).toBe(1);
+    expect(transport.closeCalls).toBe(1);
+    expect(transport.activeRoutingKeys.size).toBe(0);
   });
 
   it("uses an ephemeral cancellation queue without changing execution queue defaults", async () => {

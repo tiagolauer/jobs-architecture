@@ -115,7 +115,9 @@ export class WorkerRuntime {
   private heartbeatInterval: ReturnType<typeof setInterval> | undefined;
   private activeHeartbeat: Promise<void> | undefined;
   private shutdownController = new AbortController();
+  private startupPromise: Promise<void> | undefined;
   private shutdownPromise: Promise<void> | undefined;
+  private shutdownRequested = false;
   private cancellationUnsubscribeHandler: (() => Promise<void>) | undefined;
   private drainUnsubscribeHandler: (() => Promise<void>) | undefined;
   private signalHandlerInstalled = false;
@@ -135,20 +137,36 @@ export class WorkerRuntime {
   }
 
   async start(): Promise<void> {
+    if (this.stateValue === "DRAINING" || this.shutdownRequested) {
+      throw new Error("Worker is draining");
+    }
+
+    if (this.startupPromise) {
+      return this.startupPromise;
+    }
+
     if (this.stateValue === "READY") {
       return;
     }
 
-    if (this.stateValue === "DRAINING") {
-      throw new Error("Worker is draining");
-    }
-
     this.shutdownController = new AbortController();
+    const startup = this.startRuntime();
+    this.startupPromise = startup;
+
+    try {
+      await startup;
+    } finally {
+      if (this.startupPromise === startup) {
+        this.startupPromise = undefined;
+      }
+    }
+  }
+
+  private async startRuntime(): Promise<void> {
     await this.options.transport.connect();
     this.connected = true;
 
     try {
-      await this.register();
       this.stateValue = "READY";
 
       const unsubscribeCancellation = await this.options.transport.subscribe<ExecutionCancelRequestedPayload>({
@@ -194,9 +212,10 @@ export class WorkerRuntime {
 
       this.installSignalHandler();
       this.heartbeatInterval = setInterval(() => this.scheduleHeartbeat(), this.heartbeatIntervalMs);
+      await this.register();
     } catch (error) {
       try {
-        await this.shutdown();
+        await this.drain();
       } catch (shutdownError) {
         throw new AggregateError([error, shutdownError], "Worker startup and cleanup failed");
       }
@@ -209,17 +228,30 @@ export class WorkerRuntime {
       return this.shutdownPromise;
     }
 
-    if (this.stateValue === "STOPPED" && !this.connected) {
+    if (this.stateValue === "STOPPED" && !this.connected && !this.startupPromise) {
       return;
     }
 
-    this.shutdownPromise = this.drain();
+    this.shutdownRequested = true;
+    if (!this.startupPromise) {
+      this.stateValue = "DRAINING";
+    }
+    this.shutdownPromise = this.finishShutdown();
 
     try {
       await this.shutdownPromise;
     } finally {
       this.shutdownPromise = undefined;
+      this.shutdownRequested = false;
     }
+  }
+
+  private async finishShutdown(): Promise<void> {
+    const startup = this.startupPromise;
+    if (startup) {
+      await startup;
+    }
+    await this.drain();
   }
 
   private async drain(): Promise<void> {

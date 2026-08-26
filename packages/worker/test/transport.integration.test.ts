@@ -1,13 +1,58 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { connect } from "amqplib";
 import { createTestRabbitMq, isDockerAvailable, type TestRabbitMq } from "@jobs-architecture/testing";
-import type { WorkerRegisteredMessage } from "@jobs-architecture/protocol";
-import { RabbitMqWorkerTransport } from "../src/transport.js";
+import {
+  workerRegisteredSchema,
+  type ExecutionRequestedMessage,
+  type MessageEnvelope,
+  type Subscription,
+  type WorkerRegisteredMessage,
+} from "@jobs-architecture/protocol";
+import { createWorker } from "../src/worker.js";
+import { EXECUTIONS_EXCHANGE, RabbitMqWorkerTransport, type WorkerTransport } from "../src/transport.js";
 
 const TEST_TIMEOUT_MS = 120_000;
 const RECOVERY_TIMEOUT_MS = 15_000;
 const RETRY_DELAY_MS = 100;
 const describeDocker = isDockerAvailable() ? describe : describe.skip;
+
+const waitForWorkerState = async (
+  state: () => string,
+  expected: string,
+  timeoutMs = 5_000,
+): Promise<void> => {
+  const deadline = Date.now() + timeoutMs;
+  while (state() !== expected && Date.now() < deadline) {
+    await new Promise<void>((resolve) => setTimeout(resolve, 10));
+  }
+  expect(state()).toBe(expected);
+};
+
+class RegistrationGateTransport implements WorkerTransport {
+  constructor(
+    private readonly transport: RabbitMqWorkerTransport,
+    private readonly registrationObserved: Promise<void>,
+  ) {}
+
+  async connect(): Promise<void> {
+    await this.transport.connect();
+  }
+
+  async publish<TPayload>(routingKey: string, message: MessageEnvelope<TPayload, string>): Promise<void> {
+    await this.transport.publish(routingKey, message);
+    if (message.messageType === "worker.registered") {
+      await this.registrationObserved;
+    }
+  }
+
+  async subscribe<TPayload>(subscription: Subscription<TPayload>): Promise<() => Promise<void>> {
+    return this.transport.subscribe(subscription);
+  }
+
+  async close(): Promise<void> {
+    await this.transport.close();
+  }
+}
 
 const registration: WorkerRegisteredMessage = {
   messageId: "msg_transport_recovery",
@@ -95,6 +140,114 @@ describeDocker("RabbitMqWorkerTransport recovery", () => {
       await expect(ephemeralQueueChannel.checkQueue(cancellationQueue)).rejects.toThrow();
       await expect(channelError).resolves.toMatchObject({ message: expect.stringContaining("NOT_FOUND") });
     } finally {
+      await observer.close();
+    }
+  }, TEST_TIMEOUT_MS);
+
+  it("receives an immediate drain after registration and finishes active work", async () => {
+    const projectId = "prj_drain_readiness";
+    const workerName = "drain-readiness-worker";
+    const queueName = "default";
+    const executionQueueName = `worker.${projectId}.${workerName}.${queueName}`;
+    const observer = await connect(rabbitMq.connectionString);
+    const channel = await observer.createConfirmChannel();
+    await channel.assertExchange(EXECUTIONS_EXCHANGE, "topic", { durable: true });
+    await channel.assertQueue(executionQueueName, { durable: true });
+    await channel.bindQueue(executionQueueName, EXECUTIONS_EXCHANGE, `project.${projectId}.queue.${queueName}`);
+    const registrationQueue = await channel.assertQueue("", { exclusive: true, autoDelete: true });
+    await channel.bindQueue(registrationQueue.queue, EXECUTIONS_EXCHANGE, `project.${projectId}.worker.registered`);
+
+    let releaseHandler: (() => void) | undefined;
+    let resolveHandlerStarted: (() => void) | undefined;
+    let resolveDrainPublished: (() => void) | undefined;
+    const handlerStarted = new Promise<void>((resolve) => {
+      resolveHandlerStarted = resolve;
+    });
+    const handlerReleased = new Promise<void>((resolve) => {
+      releaseHandler = resolve;
+    });
+    const drainPublished = new Promise<void>((resolve) => {
+      resolveDrainPublished = resolve;
+    });
+    const worker = createWorker({
+      projectId,
+      name: workerName,
+      queues: [queueName],
+      transport: new RegistrationGateTransport(
+        new RabbitMqWorkerTransport({ url: rabbitMq.connectionString }),
+        drainPublished,
+      ),
+      gracePeriodMs: 5_000,
+    });
+    worker.handle("demo.wait", async () => {
+      resolveHandlerStarted?.();
+      await handlerReleased;
+      return { drained: true };
+    });
+
+    const execution: ExecutionRequestedMessage = {
+      messageId: "msg_drain_readiness_execution",
+      messageType: "execution.requested",
+      version: 1,
+      occurredAt: "2026-08-25T12:00:00.000Z",
+      correlationId: "job_drain_readiness",
+      payload: {
+        executionId: "exe_drain_readiness",
+        jobId: "job_drain_readiness",
+        jobType: "demo.wait",
+        queue: queueName,
+        attempt: 1,
+        timeoutMs: 30_000,
+        leaseId: "lease_drain_readiness",
+        fencingToken: 1,
+        payload: {},
+      },
+    };
+
+    await channel.consume(registrationQueue.queue, (delivery) => {
+      if (!delivery) {
+        return;
+      }
+      const registered = workerRegisteredSchema.parse(JSON.parse(delivery.content.toString()));
+      const drain = {
+        messageId: "msg_drain_readiness_request",
+        messageType: "worker.drain.requested",
+        version: 1 as const,
+        occurredAt: "2026-08-25T12:00:01.000Z",
+        correlationId: registered.payload.workerId,
+        payload: {
+          workerId: registered.payload.workerId,
+          reason: "operator_requested",
+        },
+      };
+      channel.ack(delivery);
+      channel.publish(
+        EXECUTIONS_EXCHANGE,
+        `project.${projectId}.worker.${registered.payload.workerId}.drain`,
+        Buffer.from(JSON.stringify(drain)),
+        { contentType: "application/json", persistent: true, type: drain.messageType },
+      );
+      void channel.waitForConfirms().then(() => resolveDrainPublished?.());
+    });
+
+    try {
+      channel.publish(
+        EXECUTIONS_EXCHANGE,
+        `project.${projectId}.queue.${queueName}`,
+        Buffer.from(JSON.stringify(execution)),
+        { contentType: "application/json", persistent: true, type: execution.messageType },
+      );
+      await channel.waitForConfirms();
+      const startup = worker.start();
+      await Promise.all([handlerStarted, drainPublished]);
+      await waitForWorkerState(worker.state, "DRAINING");
+      releaseHandler?.();
+      await startup;
+      await waitForWorkerState(worker.state, "STOPPED");
+    } finally {
+      releaseHandler?.();
+      await worker.shutdown();
+      await channel.close();
       await observer.close();
     }
   }, TEST_TIMEOUT_MS);
