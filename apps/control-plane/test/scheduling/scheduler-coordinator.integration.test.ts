@@ -5,14 +5,14 @@ import { executionCompletionMigration } from "../../src/executions/infrastructur
 import { executionFailureMigration } from "../../src/executions/infrastructure/execution-failure-migration.js";
 import { executionReliabilityMigration } from "../../src/executions/infrastructure/execution-reliability-migration.js";
 import { executionStartedAtMigration } from "../../src/executions/infrastructure/execution-started-at-migration.js";
-import { executionsMigration } from "../../src/executions/infrastructure/executions-migration.js";
+import { EXECUTIONS_TABLE, executionsMigration } from "../../src/executions/infrastructure/executions-migration.js";
 import { PostgresExecutionRepository } from "../../src/executions/infrastructure/postgres-execution-repository.js";
 import { cancelJob } from "../../src/jobs/application/cancel-job.js";
 import type { JobRepository } from "../../src/jobs/application/job-repository.js";
 import { createJob, type Job } from "../../src/jobs/domain/job.js";
 import { JobEventType } from "../../src/jobs/domain/job-event.js";
 import { JobStatus } from "../../src/jobs/domain/job-status.js";
-import { jobEventsMigration } from "../../src/jobs/infrastructure/job-events-migration.js";
+import { JOB_EVENTS_TABLE, jobEventsMigration } from "../../src/jobs/infrastructure/job-events-migration.js";
 import { jobRetryLifecycleMigration } from "../../src/jobs/infrastructure/job-retry-lifecycle-migration.js";
 import { jobCancellationMigration } from "../../src/jobs/infrastructure/job-cancellation-migration.js";
 import { jobCancellationValidationMigration } from "../../src/jobs/infrastructure/job-cancellation-validation-migration.js";
@@ -38,6 +38,7 @@ import {
   PENDING_JOBS_ACTIVE_INDEX,
   pendingJobsActiveIndexMigration,
 } from "../../src/scheduling/infrastructure/pending-jobs-active-index-migration.js";
+import { pendingJobsQueueClaimIndexMigration } from "../../src/scheduling/infrastructure/pending-jobs-queue-claim-index-migration.js";
 import { createDatabase } from "../../src/shared/database/factory.js";
 import { migrate } from "../../src/shared/database/migrate.js";
 import type { Database } from "../../src/shared/database/types.js";
@@ -85,6 +86,7 @@ describeDocker("SchedulerCoordinator", () => {
       jobsMigration,
       scheduledJobsDueIndexMigration,
       pendingJobsActiveIndexMigration,
+      pendingJobsQueueClaimIndexMigration,
       jobRetryLifecycleMigration,
       jobCancellationMigration,
       jobCancellationValidationMigration,
@@ -194,9 +196,81 @@ describeDocker("SchedulerCoordinator", () => {
 
     expect(rows).toEqual([{
       indexname: PENDING_JOBS_ACTIVE_INDEX,
-      indexdef: expect.stringContaining("(created_at, id) WHERE (status = 'pending'::text)"),
+      indexdef: expect.stringContaining("(queue_id, created_at, id) WHERE (status = 'pending'::text)"),
     }]);
   });
+
+  it("skips a locked pending job and dispatches the next job from the same queue", async () => {
+    if (!database) {
+      throw new Error("Scheduler database was not initialized");
+    }
+
+    const project = createProject({ slug: "pending-skip-locked" });
+    const queue = createQueue({
+      projectId: project.id,
+      name: "default",
+      concurrency: 1,
+      maxAttempts: 3,
+      timeoutMs: 1_000,
+      retryPolicy: { strategy: "fixed", baseDelayMs: 0 },
+      enabled: true,
+    });
+    const firstJob = {
+      ...createJob({ projectId: project.id, queueId: queue.id, type: "demo.echo", payload: { order: 1 } }),
+      createdAt: "2000-01-01T00:00:00.000Z",
+    };
+    const secondJob = {
+      ...createJob({ projectId: project.id, queueId: queue.id, type: "demo.echo", payload: { order: 2 } }),
+      createdAt: "2000-01-01T00:00:01.000Z",
+    };
+    await projectRepository.create(project);
+    await queueRepository.create(queue);
+    await jobRepository.create(firstJob);
+    await jobRepository.create(secondJob);
+    const lockingClient = await database.connect();
+
+    try {
+      await lockingClient.query("BEGIN");
+      await lockingClient.query("SELECT id FROM jobs_jobs WHERE id = $1 FOR UPDATE", [firstJob.id]);
+
+      await expect(createCoordinator().runOnce(NOW)).resolves.toBe(1);
+
+      await expect(jobRepository.findById(project.id, firstJob.id)).resolves.toMatchObject({
+        status: JobStatus.PENDING,
+      });
+      await expect(jobRepository.findById(project.id, secondJob.id)).resolves.toMatchObject({
+        status: JobStatus.QUEUED,
+      });
+      await expect(executionRepository.listByJob(firstJob.id)).resolves.toEqual([]);
+      await expect(executionRepository.listByJob(secondJob.id)).resolves.toHaveLength(1);
+      await expect(jobEventRepository.listByJob(project.id, firstJob.id)).resolves.toEqual([]);
+      await expect(jobEventRepository.listByJob(project.id, secondJob.id)).resolves.toMatchObject([
+        { type: JobEventType.JOB_QUEUED },
+      ]);
+      const cardinality = await database.query<{ executions: string; outbox: string; events: string }>(
+        `SELECT
+          (SELECT count(*) FROM ${EXECUTIONS_TABLE} WHERE job_id = $1) AS executions,
+          (SELECT count(*) FROM ${EVENTS_OUTBOX_TABLE}
+            WHERE event_type = 'execution.requested'
+            AND aggregate_id IN (SELECT id FROM ${EXECUTIONS_TABLE} WHERE job_id = $1)) AS outbox,
+          (SELECT count(*) FROM ${JOB_EVENTS_TABLE} WHERE job_id = $1 AND type = 'JOB_QUEUED') AS events`,
+        [secondJob.id],
+      );
+      expect(cardinality.rows).toEqual([{ executions: "1", outbox: "1", events: "1" }]);
+    } finally {
+      await lockingClient.query("ROLLBACK");
+      lockingClient.release();
+      await database.query(`DELETE FROM ${EVENTS_OUTBOX_TABLE} WHERE project_id = $1`, [project.id]);
+      await database.query(`DELETE FROM ${JOB_EVENTS_TABLE} WHERE project_id = $1`, [project.id]);
+      await database.query(
+        `DELETE FROM ${EXECUTIONS_TABLE} WHERE job_id IN (SELECT id FROM jobs_jobs WHERE project_id = $1)`,
+        [project.id],
+      );
+      await database.query("DELETE FROM jobs_jobs WHERE project_id = $1", [project.id]);
+      await database.query("DELETE FROM queues_queues WHERE project_id = $1", [project.id]);
+      await database.query("DELETE FROM projects_projects WHERE id = $1", [project.id]);
+    }
+  }, TEST_TIMEOUT);
 
   it("dispatches each persisted due job exactly once across concurrent and restarted coordinators", async () => {
     if (!database) {
@@ -424,10 +498,10 @@ describeDocker("SchedulerCoordinator", () => {
     const releaseClaim = createDeferred();
     const coordinator = new SchedulerCoordinator({
       jobRepository: {
-        findPendingCandidateForActiveQueue: (transaction) =>
-          jobRepository.findPendingCandidateForActiveQueue(transaction),
-        claimPendingForActiveQueue: (jobId, transaction) =>
-          jobRepository.claimPendingForActiveQueue(jobId, transaction),
+        findPendingQueueCandidate: (transaction) =>
+          jobRepository.findPendingQueueCandidate(transaction),
+        claimPendingForActiveQueue: (queueId, transaction) =>
+          jobRepository.claimPendingForActiveQueue(queueId, transaction),
         transitionStatus: (ownerProjectId, jobId, expectedStatuses, status, transaction) =>
           jobRepository.transitionStatus(ownerProjectId, jobId, expectedStatuses, status, transaction),
         claimDueScheduled: async (now, transaction) => {
@@ -481,10 +555,10 @@ describeDocker("SchedulerCoordinator", () => {
     const cancellationAttempted = createDeferred();
     const coordinator = new SchedulerCoordinator({
       jobRepository: {
-        findPendingCandidateForActiveQueue: (database) =>
-          jobRepository.findPendingCandidateForActiveQueue(database),
-        claimPendingForActiveQueue: (jobId, database) =>
-          jobRepository.claimPendingForActiveQueue(jobId, database),
+        findPendingQueueCandidate: (database) =>
+          jobRepository.findPendingQueueCandidate(database),
+        claimPendingForActiveQueue: (queueId, database) =>
+          jobRepository.claimPendingForActiveQueue(queueId, database),
         transitionStatus: (ownerProjectId, jobId, expectedStatuses, status, database) =>
           jobRepository.transitionStatus(ownerProjectId, jobId, expectedStatuses, status, database),
         claimDueScheduled: async (now, database) => {

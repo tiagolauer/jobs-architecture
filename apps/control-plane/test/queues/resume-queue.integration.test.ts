@@ -31,6 +31,7 @@ import { PostgresQueueRepository } from "../../src/queues/infrastructure/postgre
 import { queuesMigration } from "../../src/queues/infrastructure/queues-migration.js";
 import { SchedulerCoordinator } from "../../src/scheduling/application/scheduler-coordinator.js";
 import { pendingJobsActiveIndexMigration } from "../../src/scheduling/infrastructure/pending-jobs-active-index-migration.js";
+import { pendingJobsQueueClaimIndexMigration } from "../../src/scheduling/infrastructure/pending-jobs-queue-claim-index-migration.js";
 import { scheduledJobsDueIndexMigration } from "../../src/scheduling/infrastructure/scheduled-jobs-due-index-migration.js";
 import { createDatabase } from "../../src/shared/database/factory.js";
 import { migrate } from "../../src/shared/database/migrate.js";
@@ -71,6 +72,7 @@ describeDocker("queue resume", () => {
       jobsMigration,
       scheduledJobsDueIndexMigration,
       pendingJobsActiveIndexMigration,
+      pendingJobsQueueClaimIndexMigration,
       jobRetryLifecycleMigration,
       jobCancellationMigration,
       jobCancellationValidationMigration,
@@ -330,10 +332,10 @@ describeDocker("queue resume", () => {
       createIdempotently: (job, idempotency) => jobRepository.createIdempotently(job, idempotency),
       findById: (projectId, jobId) => jobRepository.findById(projectId, jobId),
       findByJobId: (jobId, session) => jobRepository.findByJobId(jobId, session),
-      findPendingCandidateForActiveQueue: (session) =>
-        jobRepository.findPendingCandidateForActiveQueue(session),
-      claimPendingForActiveQueue: (jobId, session) =>
-        jobRepository.claimPendingForActiveQueue(jobId, session),
+      findPendingQueueCandidate: (session) =>
+        jobRepository.findPendingQueueCandidate(session),
+      claimPendingForActiveQueue: (queueId, session) =>
+        jobRepository.claimPendingForActiveQueue(queueId, session),
       claimDueRetry: (now, session) => jobRepository.claimDueRetry(now, session),
     };
     const coordinator = createExecutionCoordinator({

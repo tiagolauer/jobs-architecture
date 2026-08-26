@@ -16,7 +16,7 @@ const DEFAULT_BATCH_SIZE = 100;
 
 type SchedulerJobRepository = Pick<
   JobRepository,
-  "claimPendingForActiveQueue" | "findPendingCandidateForActiveQueue" | "transitionStatus"
+  "claimPendingForActiveQueue" | "findPendingQueueCandidate" | "transitionStatus"
 > & Readonly<{
   claimDueScheduled: (now: string, database: DatabaseSession) => Promise<Job | undefined>;
 }>;
@@ -59,7 +59,7 @@ export class SchedulerCoordinator {
   }
 
   private async dispatchPending(database: DatabaseSession): Promise<boolean> {
-    const candidate = await this.input.jobRepository.findPendingCandidateForActiveQueue(database);
+    const candidate = await this.input.jobRepository.findPendingQueueCandidate(database);
 
     if (!candidate) {
       return false;
@@ -71,7 +71,7 @@ export class SchedulerCoordinator {
       return false;
     }
 
-    const job = await this.input.jobRepository.claimPendingForActiveQueue(candidate.id, database);
+    const job = await this.input.jobRepository.claimPendingForActiveQueue(candidate.queueId, database);
 
     return job ? this.persistDispatch(job, job, queue, database) : false;
   }
@@ -90,7 +90,7 @@ export class SchedulerCoordinator {
       : false;
   }
 
-  private async getActiveQueue(job: Job, database: DatabaseSession): Promise<Queue | undefined> {
+  private async getActiveQueue(job: Pick<Job, "projectId" | "queueId">, database: DatabaseSession): Promise<Queue | undefined> {
     const queue = await this.input.queueLookup.getById(job.projectId, job.queueId, database, { forUpdate: true });
 
     if (!queue) {

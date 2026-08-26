@@ -9,6 +9,7 @@ import { queueStatusMigration } from "./queues/infrastructure/queue-status-migra
 import { jobsMigration } from "./jobs/infrastructure/jobs-migration.js";
 import { scheduledJobsDueIndexMigration } from "./scheduling/infrastructure/scheduled-jobs-due-index-migration.js";
 import { pendingJobsActiveIndexMigration } from "./scheduling/infrastructure/pending-jobs-active-index-migration.js";
+import { pendingJobsQueueClaimIndexMigration } from "./scheduling/infrastructure/pending-jobs-queue-claim-index-migration.js";
 import { PostgresJobRepository } from "./jobs/infrastructure/postgres-job-repository.js";
 import { createExecutionCoordinator } from "./executions/application/execution-coordinator.js";
 import { idempotencyMigration } from "./jobs/infrastructure/idempotency-migration.js";
@@ -84,6 +85,7 @@ await migrate(database, [
   jobsMigration,
   scheduledJobsDueIndexMigration,
   pendingJobsActiveIndexMigration,
+  pendingJobsQueueClaimIndexMigration,
   idempotencyMigration,
   executionsMigration,
   executionStartedAtMigration,

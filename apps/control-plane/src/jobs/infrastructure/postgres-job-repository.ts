@@ -2,7 +2,12 @@ import type { PoolClient } from "pg";
 import type { Database, DatabaseSession } from "../../shared/database/types.js";
 import type { Job, JobOptions, JsonValue } from "../domain/job.js";
 import type { JobStatus } from "../domain/job-status.js";
-import type { CreateIdempotentlyResult, IdempotencyRecord, JobRepository } from "../application/job-repository.js";
+import type {
+  CreateIdempotentlyResult,
+  IdempotencyRecord,
+  JobRepository,
+  PendingQueueCandidate,
+} from "../application/job-repository.js";
 import {
   IDEMPOTENCY_KEYS_PROJECT_ID_KEY_UNIQUE_CONSTRAINT,
   IDEMPOTENCY_KEYS_TABLE,
@@ -24,6 +29,11 @@ type JobRow = Readonly<{
 }>;
 
 type IdempotentJobRow = JobRow & Readonly<{ request_hash: string }>;
+
+type PendingQueueCandidateRow = Readonly<{
+  project_id: string;
+  queue_id: string;
+}>;
 
 const toJob = (row: JobRow): Job => ({
   id: row.id,
@@ -156,10 +166,9 @@ export class PostgresJobRepository implements JobRepository {
     return rows[0] ? toJob(rows[0]) : undefined;
   }
 
-  async findPendingCandidateForActiveQueue(database: DatabaseSession): Promise<Job | undefined> {
-    const { rows } = await database.query<JobRow>(
-      `SELECT jobs.id, jobs.project_id, jobs.queue_id, jobs.type, jobs.payload, jobs.options, jobs.status,
-        jobs.scheduled_at, jobs.next_attempt_at, jobs.created_at
+  async findPendingQueueCandidate(database: DatabaseSession): Promise<PendingQueueCandidate | undefined> {
+    const { rows } = await database.query<PendingQueueCandidateRow>(
+      `SELECT jobs.project_id, jobs.queue_id
       FROM ${JOBS_TABLE} AS jobs
       JOIN ${QUEUES_TABLE} AS queues ON queues.id = jobs.queue_id
       WHERE jobs.status = 'pending' AND queues.status = 'ACTIVE'
@@ -167,18 +176,21 @@ export class PostgresJobRepository implements JobRepository {
       LIMIT 1`,
     );
 
-    return rows[0] ? toJob(rows[0]) : undefined;
+    const candidate = rows[0];
+
+    return candidate ? { projectId: candidate.project_id, queueId: candidate.queue_id } : undefined;
   }
 
-  async claimPendingForActiveQueue(jobId: string, database: DatabaseSession): Promise<Job | undefined> {
+  async claimPendingForActiveQueue(queueId: string, database: DatabaseSession): Promise<Job | undefined> {
     const { rows } = await database.query<JobRow>(
       `SELECT jobs.id, jobs.project_id, jobs.queue_id, jobs.type, jobs.payload, jobs.options, jobs.status,
         jobs.scheduled_at, jobs.next_attempt_at, jobs.created_at
       FROM ${JOBS_TABLE} AS jobs
-      JOIN ${QUEUES_TABLE} AS queues ON queues.id = jobs.queue_id
-      WHERE jobs.id = $1 AND jobs.status = 'pending' AND queues.status = 'ACTIVE'
-      FOR UPDATE OF jobs SKIP LOCKED`,
-      [jobId],
+      WHERE jobs.queue_id = $1 AND jobs.status = 'pending'
+      ORDER BY jobs.created_at, jobs.id
+      FOR UPDATE SKIP LOCKED
+      LIMIT 1`,
+      [queueId],
     );
 
     return rows[0] ? toJob(rows[0]) : undefined;

@@ -13,6 +13,11 @@ export type CreateIdempotentlyResult =
   | Readonly<{ ok: true; job: Job; created: boolean }>
   | Readonly<{ ok: false; error: "IDEMPOTENCY_KEY_CONFLICT" }>;
 
+export type PendingQueueCandidate = Readonly<{
+  projectId: string;
+  queueId: string;
+}>;
+
 export interface JobRepository {
   create(job: Job): Promise<void>;
   save(job: Job, database?: DatabaseSession): Promise<void>;
@@ -26,7 +31,7 @@ export interface JobRepository {
   createIdempotently(job: Job, idempotency: IdempotencyRecord): Promise<CreateIdempotentlyResult>;
   findById(projectId: string, jobId: string): Promise<Job | undefined>;
   findByJobId(jobId: string, database?: DatabaseSession): Promise<Job | undefined>;
-  findPendingCandidateForActiveQueue(database: DatabaseSession): Promise<Job | undefined>;
-  claimPendingForActiveQueue(jobId: string, database: DatabaseSession): Promise<Job | undefined>;
+  findPendingQueueCandidate(database: DatabaseSession): Promise<PendingQueueCandidate | undefined>;
+  claimPendingForActiveQueue(queueId: string, database: DatabaseSession): Promise<Job | undefined>;
   claimDueRetry(now: string, database: DatabaseSession): Promise<Job | undefined>;
 }
