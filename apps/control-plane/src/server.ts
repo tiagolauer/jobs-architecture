@@ -276,6 +276,8 @@ const app = buildApp({
   executionRepository,
   outboxRepository,
   outboxService,
+  workerRepository,
+  messageBus,
   executionCoordinator: createExecutionCoordinator({
     queueRepository,
     jobRepository,

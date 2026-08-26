@@ -122,6 +122,34 @@ class InMemoryWorkerTransport implements WorkerTransport {
       acknowledgement.nack();
     }
   }
+
+  async deliverDrain(payload: unknown): Promise<void> {
+    const subscription = [...this.subscriptions.values()]
+      .find(({ routingKey }) => routingKey.endsWith(".drain"));
+
+    if (!subscription) {
+      throw new Error("Worker is not subscribed to drain commands");
+    }
+
+    const acknowledgement: MessageAcknowledgement = {
+      ack: () => this.acknowledgements.push("ack"),
+      nack: () => this.acknowledgements.push("nack"),
+    };
+
+    try {
+      const parsedPayload = subscription.parsePayload(payload);
+      await subscription.onMessage({
+        messageId: "msg_drain_001",
+        messageType: "worker.drain.requested",
+        version: 1,
+        occurredAt: "2026-08-25T12:00:00.000Z",
+        correlationId: "wrk_001",
+        payload: parsedPayload,
+      }, acknowledgement);
+    } catch {
+      acknowledgement.nack();
+    }
+  }
 }
 
 const requestedExecution: ExecutionRequestedPayload = {
@@ -860,6 +888,66 @@ describe("worker runtime", () => {
     }
   });
 
+  it("drains remotely without interrupting active work or accepting new executions", async () => {
+    vi.useFakeTimers();
+    const transport = new InMemoryWorkerTransport();
+    let releaseHandler: (() => void) | undefined;
+    let resolveStarted: (() => void) | undefined;
+    let handlerCalls = 0;
+    const handlerStarted = new Promise<void>((resolve) => {
+      resolveStarted = resolve;
+    });
+    const handlerReleased = new Promise<void>((resolve) => {
+      releaseHandler = resolve;
+    });
+    const worker = createWorker({
+      projectId: "prj_example",
+      name: "email-worker",
+      queues: ["emails"],
+      transport,
+      heartbeatIntervalMs: 10,
+      gracePeriodMs: 100,
+    });
+
+    try {
+      worker.handle("email.send", async () => {
+        handlerCalls += 1;
+        resolveStarted?.();
+        await handlerReleased;
+        return { delivered: true };
+      });
+      await worker.start();
+      const workerId = workerRegisteredPayloadSchema.parse(transport.published[0]?.message.payload).workerId;
+      const activeDelivery = transport.deliver(requestedExecution);
+      await handlerStarted;
+
+      const firstDrain = transport.deliverDrain({ workerId, reason: "operator_requested" });
+      const secondDrain = transport.deliverDrain({ workerId, reason: "operator_requested" });
+      expect(worker.state()).toBe("DRAINING");
+
+      const acknowledgementsBeforeNewExecution = transport.acknowledgements.length;
+      await transport.deliver({ ...requestedExecution, executionId: "exe_002", jobId: "job_002" });
+      await vi.advanceTimersByTimeAsync(10);
+
+      expect(handlerCalls).toBe(1);
+      expect(transport.acknowledgements).toHaveLength(acknowledgementsBeforeNewExecution);
+      expect(transport.published.some(({ message }) => message.messageType === "worker.heartbeat")).toBe(true);
+      expect(transport.closed).toBe(false);
+
+      releaseHandler?.();
+      await activeDelivery;
+      await Promise.all([firstDrain, secondDrain]);
+
+      expect(worker.state()).toBe("STOPPED");
+      expect(transport.closed).toBe(true);
+      expect(transport.published.at(-1)?.message.messageType).toBe("execution.succeeded");
+    } finally {
+      releaseHandler?.();
+      await worker.shutdown();
+      vi.useRealTimers();
+    }
+  });
+
   it("aborts and reports a retryable timeout exactly once", async () => {
     vi.useFakeTimers();
     const transport = new InMemoryWorkerTransport();
@@ -1124,7 +1212,7 @@ describe("worker runtime", () => {
 
     expect(earlyUnsubscriptions).toContain("project.prj_example.queue.emails");
     expect(earlyUnsubscriptions).not.toContain(cancellationRoutingKey);
-    expect(transport.unsubscribedRoutingKeys.at(-1)).toBe(cancellationRoutingKey);
+    expect(transport.unsubscribedRoutingKeys).toContain(cancellationRoutingKey);
   });
 
   it("forces shutdown after the grace period without terminating the host process", async () => {

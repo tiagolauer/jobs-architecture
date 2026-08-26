@@ -22,6 +22,7 @@ import {
   executionEventRoutingKey,
   executionRoutingKey,
   type WorkerTransport,
+  workerDrainRoutingKey,
   workerHeartbeatRoutingKey,
   workerRegistrationRoutingKey,
 } from "./transport.js";
@@ -48,6 +49,9 @@ const workerQueueName = (projectId: string, name: string, queue: string): string
 const workerCancellationQueueName = (projectId: string, workerId: string): string =>
   `worker.${projectId}.${workerId}.cancellations`;
 
+const workerDrainQueueName = (projectId: string, workerId: string): string =>
+  `worker.${projectId}.${workerId}.drain`;
+
 const UNKNOWN_ERROR_TYPE = "UnknownError";
 const UNKNOWN_ERROR_MESSAGE = "Unknown error";
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 10_000;
@@ -59,6 +63,27 @@ type ActiveExecution = Readonly<{
   leaseId: string;
   fencingToken: number;
 }>;
+
+type WorkerDrainRequestedPayload = Readonly<{
+  workerId: string;
+  reason: "operator_requested";
+}>;
+
+const parseWorkerDrainRequestedPayload = (payload: unknown): WorkerDrainRequestedPayload => {
+  if (
+    typeof payload !== "object"
+    || payload === null
+    || !("workerId" in payload)
+    || typeof payload.workerId !== "string"
+    || !("reason" in payload)
+    || payload.reason !== "operator_requested"
+    || Object.keys(payload).length !== 2
+  ) {
+    throw new Error("Invalid worker drain request");
+  }
+
+  return { workerId: payload.workerId, reason: payload.reason };
+};
 
 const serializeError = (error: unknown): ExecutionFailedPayload["error"] => {
   if (!(error instanceof Error)) {
@@ -92,6 +117,7 @@ export class WorkerRuntime {
   private shutdownController = new AbortController();
   private shutdownPromise: Promise<void> | undefined;
   private cancellationUnsubscribeHandler: (() => Promise<void>) | undefined;
+  private drainUnsubscribeHandler: (() => Promise<void>) | undefined;
   private signalHandlerInstalled = false;
 
   constructor(private readonly options: WorkerRuntimeOptions) {
@@ -139,6 +165,22 @@ export class WorkerRuntime {
         },
       });
       this.cancellationUnsubscribeHandler = unsubscribeCancellation;
+
+      const unsubscribeDrain = await this.options.transport.subscribe<WorkerDrainRequestedPayload>({
+        queueName: workerDrainQueueName(this.options.projectId, this.options.workerId),
+        routingKey: workerDrainRoutingKey(this.options.projectId, this.options.workerId),
+        queueOptions: { durable: false, exclusive: true, autoDelete: true },
+        parsePayload: parseWorkerDrainRequestedPayload,
+        onMessage: async (message, acknowledgement) => {
+          if (message.messageType !== "worker.drain.requested" || message.payload.workerId !== this.options.workerId) {
+            acknowledgement.nack();
+            return;
+          }
+          acknowledgement.ack();
+          await this.shutdown();
+        },
+      });
+      this.drainUnsubscribeHandler = unsubscribeDrain;
 
       for (const queue of this.options.queues) {
         const unsubscribe = await this.options.transport.subscribe<ExecutionRequestedPayload>({
@@ -199,6 +241,12 @@ export class WorkerRuntime {
       ? await Promise.allSettled([cancellationUnsubscribeHandler()])
       : [];
 
+    const drainUnsubscribeHandler = this.drainUnsubscribeHandler;
+    this.drainUnsubscribeHandler = undefined;
+    const drainUnsubscribeResults = drainUnsubscribeHandler
+      ? await Promise.allSettled([drainUnsubscribeHandler()])
+      : [];
+
     this.stopHeartbeat();
     this.stateValue = "STOPPED";
     this.shutdownController.abort();
@@ -214,7 +262,7 @@ export class WorkerRuntime {
     }
     await this.activeHeartbeat;
 
-    const failures = [...executionUnsubscribeResults, ...cancellationUnsubscribeResults, closeResult]
+    const failures = [...executionUnsubscribeResults, ...cancellationUnsubscribeResults, ...drainUnsubscribeResults, closeResult]
       .filter((result): result is PromiseRejectedResult => result.status === "rejected")
       .map((result) => result.reason);
     if (failures.length > 0) {

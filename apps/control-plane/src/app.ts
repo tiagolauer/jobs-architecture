@@ -13,6 +13,9 @@ import { registerQueueRoutes } from "./queues/http/queue-routes.js";
 import { registerErrorHandler } from "./shared/http/error-handler.js";
 import type { OutboxRepository } from "./shared/outbox/application/outbox-repository.js";
 import type { OutboxService } from "./shared/outbox/application/outbox-service.js";
+import type { MessageBus } from "@jobs-architecture/protocol";
+import type { WorkerRepository } from "./workers/application/worker-repository.js";
+import { registerWorkerRoutes } from "./workers/http/worker-routes.js";
 
 type BuildAppDependencies = Readonly<{
   projectRepository: ProjectRepository;
@@ -22,6 +25,8 @@ type BuildAppDependencies = Readonly<{
   executionCoordinator?: ExecutionCoordinator;
   outboxRepository?: OutboxRepository;
   outboxService?: OutboxService;
+  workerRepository?: WorkerRepository;
+  messageBus?: MessageBus;
 }>;
 
 export const buildApp = ({
@@ -32,6 +37,8 @@ export const buildApp = ({
   executionCoordinator,
   outboxRepository,
   outboxService,
+  workerRepository,
+  messageBus,
 }: BuildAppDependencies) => {
   const app = Fastify({
     ajv: {
@@ -63,6 +70,9 @@ export const buildApp = ({
   });
   if (executionRepository) {
     registerExecutionRoutes(app, { projectLookup, jobRepository, executionRepository });
+  }
+  if (workerRepository && messageBus) {
+    registerWorkerRoutes(app, { projectLookup, workerRepository, messageBus });
   }
 
   return app;

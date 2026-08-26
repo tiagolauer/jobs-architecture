@@ -7,6 +7,7 @@ export type PublicErrorCode =
   | "JOB_NOT_CANCELLABLE"
   | "JOB_NOT_DISPATCHABLE"
   | "EXECUTION_NOT_FOUND"
+  | "WORKER_NOT_FOUND"
   | "PROJECT_SLUG_ALREADY_EXISTS"
   | "QUEUE_NAME_ALREADY_EXISTS"
   | "IDEMPOTENCY_KEY_CONFLICT"
@@ -21,6 +22,7 @@ const messages: Readonly<Record<PublicErrorCode, string>> = {
   JOB_NOT_CANCELLABLE: "Job cannot be cancelled",
   JOB_NOT_DISPATCHABLE: "Job cannot be dispatched",
   EXECUTION_NOT_FOUND: "Execution not found",
+  WORKER_NOT_FOUND: "Worker not found",
   PROJECT_SLUG_ALREADY_EXISTS: "Project slug already exists",
   QUEUE_NAME_ALREADY_EXISTS: "Queue name already exists",
   IDEMPOTENCY_KEY_CONFLICT: "Idempotency key conflicts with a different request",
