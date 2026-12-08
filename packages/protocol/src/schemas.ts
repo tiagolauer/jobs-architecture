@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { messageEnvelopeSchema } from "./envelope.js";
+import { isTraceparent } from "./trace-context.js";
 import {
   DEFAULT_EXECUTION_TIMEOUT_MS,
   ExecutionStartDecision,
@@ -31,6 +32,7 @@ export const executionRequestedPayloadSchema = z.object({
   leaseId: identifier,
   fencingToken: z.number().int().min(1),
   payload: jsonValueSchema,
+  traceparent: z.string().refine(isTraceparent).optional(),
 }).strict();
 
 export const executionCancelRequestedPayloadSchema = z.object({

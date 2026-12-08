@@ -35,6 +35,7 @@ export type ExecutionRequestedPayload = Readonly<{
   leaseId: string;
   fencingToken: number;
   payload: JsonValue;
+  traceparent?: string;
 }>;
 
 export type ExecutionCancelRequestedPayload = Readonly<{

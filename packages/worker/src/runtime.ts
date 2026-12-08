@@ -472,6 +472,7 @@ export class WorkerRuntime {
       jobId: request.jobId,
       attempt: request.attempt,
       fencingToken: request.fencingToken,
+      ...(request.traceparent === undefined ? {} : { traceparent: request.traceparent }),
       signal: controller.signal,
       throwIfCancelled: () => controller.signal.throwIfAborted(),
     };

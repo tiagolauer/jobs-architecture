@@ -173,6 +173,58 @@ describeDocker("job priority and retention", () => {
     }
   }, TEST_TIMEOUT);
 
+  it("carries the caller's trace context into the execution request", async () => {
+    await createTestQueue("traced", 10);
+    const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    const app = buildApp({
+      projectRepository,
+      queueRepository,
+      jobRepository,
+      executionRepository,
+      outboxRepository,
+      outboxService,
+      executionCoordinator: createExecutionCoordinator({
+        queueRepository,
+        jobRepository,
+        executionRepository,
+        jobEventRepository,
+        outboxRepository,
+        outboxService,
+      }),
+    });
+    const submit = (headers: Record<string, string>) => app.inject({
+      method: "POST",
+      url: `/api/v1/projects/${projectId}/jobs`,
+      headers,
+      payload: { type: "demo.echo", queue: "traced", payload: null },
+    });
+    const requestedPayloadOf = async (jobId: string): Promise<Record<string, unknown>> => {
+      const { rows } = await database!.query<{ payload: { payload: Record<string, unknown> } }>(
+        "SELECT payload FROM events_outbox WHERE event_type = 'execution.requested' AND payload->>'correlationId' = $1",
+        [jobId],
+      );
+
+      return rows[0]!.payload.payload;
+    };
+
+    try {
+      const traced = await submit({ traceparent, "idempotency-key": "traced-job" });
+      const replayed = await submit({
+        traceparent: "00-11111111111111111111111111111111-2222222222222222-01",
+        "idempotency-key": "traced-job",
+      });
+      const malformed = await submit({ traceparent: "garbage" });
+
+      expect(traced.statusCode).toBe(201);
+      expect(replayed.json<{ id: string }>().id).toBe(traced.json<{ id: string }>().id);
+      await expect(requestedPayloadOf(traced.json<{ id: string }>().id)).resolves.toMatchObject({ traceparent });
+      expect(malformed.statusCode).toBe(201);
+      await expect(requestedPayloadOf(malformed.json<{ id: string }>().id)).resolves.not.toHaveProperty("traceparent");
+    } finally {
+      await app.close();
+    }
+  }, TEST_TIMEOUT);
+
   it("deletes finished jobs past the cutoff together with their executions, events and idempotency keys", async () => {
     const queue = await createTestQueue("retention", 10);
     const dispatchNew = async (idempotencyKey: string): Promise<Job> => {

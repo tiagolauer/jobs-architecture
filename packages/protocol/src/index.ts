@@ -5,4 +5,5 @@ export * from "./messages.js";
 export * from "./revision.js";
 export * from "./routing-keys.js";
 export * from "./schemas.js";
+export * from "./trace-context.js";
 export * from "./types.js";

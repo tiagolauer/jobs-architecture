@@ -1,3 +1,4 @@
+import { isTraceparent } from "@jobs-architecture/protocol";
 import type { FastifyInstance } from "fastify";
 import { MAX_EXECUTION_TIMEOUT_MS } from "../../shared/execution-timeout.js";
 import { isResourceId } from "../../shared/ids/id.js";
@@ -72,6 +73,9 @@ const jobBodySchema = {
     },
   },
 };
+
+const readTraceparent = (header: string | string[] | undefined): string | undefined =>
+  typeof header === "string" && isTraceparent(header) ? header : undefined;
 
 const listJobsQuerySchema = {
   type: "object",
@@ -181,6 +185,7 @@ export const registerJobRoutes = (
       }
 
       const idempotencyKey = request.headers["idempotency-key"];
+      const traceparent = readTraceparent(request.headers.traceparent);
 
       if (idempotencyKey !== undefined && (typeof idempotencyKey !== "string" || idempotencyKey.trim().length === 0)) {
         return sendError(request, reply, 400, "VALIDATION_ERROR");
@@ -204,7 +209,7 @@ export const registerJobRoutes = (
           queueName: request.body.queue,
           type: request.body.type,
           payload: request.body.payload,
-          options: request.body.options,
+          options: { ...request.body.options, ...(traceparent === undefined ? {} : { traceparent }) },
           scheduledAt,
         },
       });

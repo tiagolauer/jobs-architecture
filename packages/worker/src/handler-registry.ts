@@ -7,6 +7,7 @@ export type JobHandlerContext = Readonly<{
   jobId: string;
   attempt: number;
   fencingToken: number;
+  traceparent?: string;
   signal: AbortSignal;
   throwIfCancelled(): void;
 }>;

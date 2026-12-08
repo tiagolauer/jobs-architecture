@@ -342,6 +342,25 @@ describe("worker runtime", () => {
     expect(execution?.queueOptions).toBeUndefined();
   });
 
+  it("hands the trace context of the request to the handler, and nothing when the request has none", async () => {
+    const transport = new InMemoryWorkerTransport();
+    const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    const seen: Array<string | undefined> = [];
+    const worker = createWorker({ projectId: "prj_example", name: "email-worker", queues: ["emails"], transport });
+
+    worker.handle("email.send", async (_payload, context) => {
+      seen.push(context.traceparent);
+
+      return null;
+    });
+    await worker.start();
+    await transport.deliver({ ...requestedExecution, executionId: "exe_traced", traceparent });
+    await transport.deliver({ ...requestedExecution, executionId: "exe_untraced" });
+    await worker.shutdown();
+
+    expect(seen).toEqual([traceparent, undefined]);
+  });
+
   it("registers, executes a handler with its execution context, reports success, and shuts down", async () => {
     const transport = new InMemoryWorkerTransport();
     const publishedBeforeHandler: string[][] = [];

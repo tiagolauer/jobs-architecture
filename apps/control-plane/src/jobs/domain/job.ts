@@ -18,6 +18,7 @@ export type JobOptions = Readonly<{
   maxAttempts?: number;
   timeoutMs?: number;
   priority?: number;
+  traceparent?: string;
 }>;
 
 export const DEFAULT_JOB_PRIORITY = 0;

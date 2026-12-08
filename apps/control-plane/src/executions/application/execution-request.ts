@@ -44,6 +44,7 @@ export const createExecutionRequestedEvent = ({
         leaseId: execution.leaseId,
         fencingToken: execution.fencingToken,
         payload: job.payload,
+        ...(job.options.traceparent === undefined ? {} : { traceparent: job.options.traceparent }),
       },
     },
   });
