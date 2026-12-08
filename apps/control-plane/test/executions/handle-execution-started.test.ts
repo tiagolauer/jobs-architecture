@@ -167,7 +167,16 @@ describe("handleExecutionStarted", () => {
     expect(jobRepository.jobs.get(job.id)).toEqual(job);
     expect(executionRepository.saveCount).toBe(0);
     expect(jobRepository.saveCount).toBe(0);
-    expect(jobEventRepository.events).toEqual([]);
+    expect(jobEventRepository.events).toEqual([
+      expect.objectContaining({
+        projectId: job.projectId,
+        jobId: job.id,
+        executionId: execution.id,
+        type: "EXECUTION_START_REJECTED",
+        metadata: { workerId: "wrk_001", attempt: 1, executionStatus: status },
+        occurredAt: NOW.toISOString(),
+      }),
+    ]);
   });
 
   it("rejects a start for an unknown execution, another job or another project", async () => {
@@ -223,6 +232,11 @@ describe("handleExecutionStarted", () => {
 
     expect(executionRepository.saveCount).toBe(0);
     expect(jobRepository.saveCount).toBe(0);
-    expect(jobEventRepository.events).toEqual([]);
+    expect(jobEventRepository.events).toEqual([
+      expect.objectContaining({
+        type: "EXECUTION_START_REJECTED",
+        metadata: { workerId: "wrk_001", attempt: 1, executionStatus: ExecutionStatus.RUNNING },
+      }),
+    ]);
   });
 });

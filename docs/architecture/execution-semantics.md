@@ -108,7 +108,7 @@ What is not automatic: while no worker serves the queue, its Jobs wait and their
 
 ### Cancelled request still in the broker
 
-Cancelling a `queued` Job does not remove its request from RabbitMQ. When a worker receives it and asks to start, the control plane rejects the start, the worker drops the request and the handler never runs. The Execution stays `CANCELLED` with no worker and no start time.
+Cancelling a `queued` Job does not remove its request from RabbitMQ. When a worker receives it and asks to start, the control plane rejects the start, the worker drops the request and the handler never runs. The Execution stays `CANCELLED` with no worker and no start time, and the Job history gains an `EXECUTION_START_REJECTED` event naming the worker that asked.
 
 ### Dead-letter copy -> acknowledgement
 

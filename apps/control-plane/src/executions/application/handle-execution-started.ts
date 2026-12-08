@@ -39,6 +39,21 @@ export const handleExecutionStarted = async ({
   const decision = decideExecutionStart({ execution, jobProjectId: job?.projectId, claim: message.payload });
 
   if (decision === ExecutionStartDecision.REJECTED || !execution || !job) {
+    if (execution && job && job.projectId === message.payload.projectId && execution.jobId === message.payload.jobId) {
+      await jobEventRepository.create(createJobEvent({
+        projectId: job.projectId,
+        jobId: job.id,
+        executionId: execution.id,
+        type: JobEventType.EXECUTION_START_REJECTED,
+        metadata: {
+          workerId: message.payload.workerId,
+          attempt: execution.attempt,
+          executionStatus: execution.status,
+        },
+        occurredAt: now().toISOString(),
+      }), database);
+    }
+
     return ExecutionStartDecision.REJECTED;
   }
 

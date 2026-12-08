@@ -28,6 +28,7 @@ import {
   type TestRabbitMq,
 } from "../../packages/testing/src/index.js";
 import { buildApp } from "../../apps/control-plane/src/app.js";
+import { controlPlaneMigrations } from "../../apps/control-plane/src/migrations.js";
 import { createExecutionCoordinator } from "../../apps/control-plane/src/executions/application/execution-coordinator.js";
 import { handleExecutionFailed } from "../../apps/control-plane/src/executions/application/handle-execution-failed.js";
 import { handleExecutionCancelled } from "../../apps/control-plane/src/executions/application/handle-execution-cancelled.js";
@@ -38,38 +39,17 @@ import { handleExecutionSucceeded } from "../../apps/control-plane/src/execution
 import { LeaseReaper } from "../../apps/control-plane/src/executions/application/lease-reaper.js";
 import { RetryCoordinator } from "../../apps/control-plane/src/executions/application/retry-coordinator.js";
 import type { Execution } from "../../apps/control-plane/src/executions/domain/execution.js";
-import { executionAttemptsMigration } from "../../apps/control-plane/src/executions/infrastructure/execution-attempts-migration.js";
-import { executionCompletionMigration } from "../../apps/control-plane/src/executions/infrastructure/execution-completion-migration.js";
-import { executionFailureMigration } from "../../apps/control-plane/src/executions/infrastructure/execution-failure-migration.js";
-import { executionReliabilityMigration } from "../../apps/control-plane/src/executions/infrastructure/execution-reliability-migration.js";
-import { executionCancellationMigration } from "../../apps/control-plane/src/executions/infrastructure/execution-cancellation-migration.js";
-import { executionCancellationValidationMigration } from "../../apps/control-plane/src/executions/infrastructure/execution-cancellation-validation-migration.js";
-import { executionTimeoutMigration } from "../../apps/control-plane/src/executions/infrastructure/execution-timeout-migration.js";
-import { executionTimeoutValidationMigration } from "../../apps/control-plane/src/executions/infrastructure/execution-timeout-validation-migration.js";
-import { executionStartedAtMigration } from "../../apps/control-plane/src/executions/infrastructure/execution-started-at-migration.js";
-import { executionsMigration } from "../../apps/control-plane/src/executions/infrastructure/executions-migration.js";
 import { PostgresExecutionRepository } from "../../apps/control-plane/src/executions/infrastructure/postgres-execution-repository.js";
 import type { Job } from "../../apps/control-plane/src/jobs/domain/job.js";
-import { jobEventsMigration } from "../../apps/control-plane/src/jobs/infrastructure/job-events-migration.js";
-import { jobEventTerminalConflictMigration } from "../../apps/control-plane/src/jobs/infrastructure/job-event-terminal-conflict-migration.js";
-import { jobEventTerminalConflictValidationMigration } from "../../apps/control-plane/src/jobs/infrastructure/job-event-terminal-conflict-validation-migration.js";
 import { PostgresJobEventRepository } from "../../apps/control-plane/src/jobs/infrastructure/postgres-job-event-repository.js";
-import { idempotencyMigration } from "../../apps/control-plane/src/jobs/infrastructure/idempotency-migration.js";
-import { jobRetryLifecycleMigration } from "../../apps/control-plane/src/jobs/infrastructure/job-retry-lifecycle-migration.js";
-import { jobCancellationMigration } from "../../apps/control-plane/src/jobs/infrastructure/job-cancellation-migration.js";
-import { jobCancellationValidationMigration } from "../../apps/control-plane/src/jobs/infrastructure/job-cancellation-validation-migration.js";
-import { jobsMigration } from "../../apps/control-plane/src/jobs/infrastructure/jobs-migration.js";
 import { PostgresJobRepository } from "../../apps/control-plane/src/jobs/infrastructure/postgres-job-repository.js";
 import { createProjectLookup } from "../../apps/control-plane/src/projects/application/project-lookup.js";
-import { projectsMigration } from "../../apps/control-plane/src/projects/infrastructure/projects-migration.js";
 import { PostgresProjectRepository } from "../../apps/control-plane/src/projects/infrastructure/postgres-project-repository.js";
 import { createQueueLookup } from "../../apps/control-plane/src/queues/application/queue-lookup.js";
-import { queuesMigration } from "../../apps/control-plane/src/queues/infrastructure/queues-migration.js";
 import { PostgresQueueRepository } from "../../apps/control-plane/src/queues/infrastructure/postgres-queue-repository.js";
 import { createDatabase } from "../../apps/control-plane/src/shared/database/factory.js";
 import { migrate } from "../../apps/control-plane/src/shared/database/migrate.js";
 import type { Database } from "../../apps/control-plane/src/shared/database/types.js";
-import { messagingInboxMigration } from "../../apps/control-plane/src/shared/inbox/messaging-inbox-migration.js";
 import { processInboxMessage } from "../../apps/control-plane/src/shared/inbox/process-inbox-message.js";
 import {
   executionRoutingKey,
@@ -79,11 +59,8 @@ import { OutboxPublisher } from "../../apps/control-plane/src/shared/outbox/appl
 import { EVENTS_OUTBOX_TABLE, eventsOutboxMigration } from "../../apps/control-plane/src/shared/outbox/infrastructure/events-outbox-migration.js";
 import { PostgresOutboxRepository } from "../../apps/control-plane/src/shared/outbox/infrastructure/postgres-outbox-repository.js";
 import { PostgresOutboxService } from "../../apps/control-plane/src/shared/outbox/infrastructure/postgres-outbox-service.js";
-import { scheduledJobsDueIndexMigration } from "../../apps/control-plane/src/scheduling/infrastructure/scheduled-jobs-due-index-migration.js";
 import { handleWorkerHeartbeat } from "../../apps/control-plane/src/workers/application/handle-worker-heartbeat.js";
 import { handleWorkerRegistered } from "../../apps/control-plane/src/workers/application/handle-worker-registered.js";
-import { workerHeartbeatMigration } from "../../apps/control-plane/src/workers/infrastructure/worker-heartbeat-migration.js";
-import { workersMigration } from "../../apps/control-plane/src/workers/infrastructure/workers-migration.js";
 import { PostgresWorkerRepository } from "../../apps/control-plane/src/workers/infrastructure/postgres-worker-repository.js";
 
 export const TEST_TIMEOUT_MS = 180_000;
@@ -92,33 +69,7 @@ const POLL_TIMEOUT_MS = 20_000;
 const SERVICE_POLL_INTERVAL_MS = 25;
 const TEST_LEASE_DURATION_MS = 300;
 
-const migrations = [
-  projectsMigration,
-  queuesMigration,
-  jobsMigration,
-  scheduledJobsDueIndexMigration,
-  idempotencyMigration,
-  jobRetryLifecycleMigration,
-  jobCancellationMigration,
-  jobCancellationValidationMigration,
-  executionsMigration,
-  executionStartedAtMigration,
-  executionCompletionMigration,
-  executionFailureMigration,
-  executionReliabilityMigration,
-  executionCancellationMigration,
-  executionCancellationValidationMigration,
-  executionAttemptsMigration,
-  workersMigration,
-  workerHeartbeatMigration,
-  eventsOutboxMigration,
-  messagingInboxMigration,
-  jobEventsMigration,
-  jobEventTerminalConflictMigration,
-  jobEventTerminalConflictValidationMigration,
-  executionTimeoutMigration,
-  executionTimeoutValidationMigration,
-] as const;
+const migrations = controlPlaneMigrations;
 
 export type ControlPlaneOptions = Readonly<{
   startOutboxPublisher?: boolean;

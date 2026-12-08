@@ -36,6 +36,10 @@ import {
   jobEventExecutionRedeliveredMigration,
   jobEventExecutionRedeliveredValidationMigration,
 } from "./jobs/infrastructure/job-event-execution-redelivered-migration.js";
+import {
+  jobEventStartRejectedMigration,
+  jobEventStartRejectedValidationMigration,
+} from "./jobs/infrastructure/job-event-start-rejected-migration.js";
 import type { Migration } from "./shared/database/types.js";
 
 export const controlPlaneMigrations: readonly Migration[] = [
@@ -75,4 +79,6 @@ export const controlPlaneMigrations: readonly Migration[] = [
   executionDispatchRequestedAtMigration,
   jobEventExecutionRedeliveredMigration,
   jobEventExecutionRedeliveredValidationMigration,
+  jobEventStartRejectedMigration,
+  jobEventStartRejectedValidationMigration,
 ];
