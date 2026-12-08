@@ -119,6 +119,8 @@ Run `runner` without arguments for the full command list.
 
 `createWorker` reads `RABBITMQ_URL` unless a transport is injected. `concurrency` bounds the handlers one process runs at a time; without it the process runs every delivery it receives and relies on the queue limit. The example worker reads it from `WORKER_CONCURRENCY`.
 
+A handler receives the payload and a context with the execution and job ids, the attempt, the fencing token, an `AbortSignal` and, when the job was submitted with one, the caller's `traceparent`.
+
 A worker runs a handler only after the control plane accepts the start. `startDecisionTimeoutMs`, five seconds by default, is how long it waits before asking again.
 
 ## HTTP API
@@ -138,7 +140,7 @@ All `/api` routes require `Authorization: Bearer <token>`. The admin token can c
 | `GET /api/v1/projects/:projectId/queues/:queueId` | Get a queue. |
 | `PATCH /api/v1/projects/:projectId/queues/:queueId` | Change `concurrency`, `maxAttempts`, `timeoutMs` or `retryPolicy`. Takes effect on the next dispatch or retry decision; attempts already dispatched keep what they were sent with. |
 | `POST /api/v1/projects/:projectId/queues/:queueId/pause`, `/resume` | Stop or restart dispatch for a queue. |
-| `POST /api/v1/projects/:projectId/jobs` | Submit a job. Accepts `scheduledAt`, `options.maxAttempts`, `options.timeoutMs`, `options.priority` (-100 to 100, higher first inside its queue) and an `Idempotency-Key` header. |
+| `POST /api/v1/projects/:projectId/jobs` | Submit a job. Accepts `scheduledAt`, `options.maxAttempts`, `options.timeoutMs`, `options.priority` (-100 to 100, higher first inside its queue), an `Idempotency-Key` header and a W3C `traceparent` header that is handed to the handler. |
 | `GET /api/v1/projects/:projectId/jobs` | List jobs, newest first. Filters: `status`, `queue`. Pagination: `limit` (1 to 200, default 50) and `cursor`. |
 | `GET /api/v1/projects/:projectId/jobs/:jobId` | Get a job. |
 | `POST /api/v1/projects/:projectId/jobs/:jobId/cancel` | Cancel a pending, scheduled, retrying or queued job, or request cancellation of a running one. |
@@ -171,6 +173,10 @@ Metrics worth alerting on:
 - `runner_workers_online`: workers with a heartbeat in the last 30 seconds.
 - `runner_dead_letters{reason}`: rejected messages kept by the control plane. Any growth deserves a look.
 - `runner_http_request_duration_seconds`: API latency by route and status.
+- `runner_executions_finished_total{status}`, `runner_execution_duration_seconds{status}` and `runner_execution_start_delay_seconds`: throughput, run time and the wait between dispatch and start. They count executions a worker reported; abandoned leases are not included.
+- `runner_start_decision_duration_seconds{decision}`: time the control plane takes to answer a start request.
+
+The last two groups are kept in the process: they reset on restart and each control plane instance reports its own.
 
 Messages a consumer rejects are copied to the RabbitMQ queue `runner.dead-letter` with their reason and source queue. The control plane drains that queue into PostgreSQL, where `GET /api/v1/dead-letters` lists them. If a worker could not read an execution request, the job behind it is marked dead instead of being redelivered forever. A `runner.dead-letter` depth that keeps growing means the control plane is not draining it.
 

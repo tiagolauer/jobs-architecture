@@ -38,6 +38,7 @@ Rejected because it would duplicate the database configuration to run three quer
 - If PostgreSQL is unavailable, `/metrics` answers `503` and process metrics are lost with it for that scrape.
 - There are no throughput or terminal-outcome counters yet; rates must be derived from gauges or added later.
 - Label cardinality grows with projects times queues times six statuses.
+- Rates and latencies cannot be read from state. [ADR 032](032-flow-metrics-and-trace-context.md) adds in-process counters and histograms for them.
 - The probes are unauthenticated. `/metrics` is open unless `METRICS_TOKEN` is set, in which case it requires that bearer token. The token is separate from the admin token so a scraper never holds administrative access.
 
 ## Related
