@@ -1,0 +1,179 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createTestPostgres, isDockerAvailable } from "@jobs-architecture/testing";
+import { buildApp } from "../../src/app.js";
+import { JobStatus } from "../../src/jobs/domain/job-status.js";
+import { PostgresJobRepository } from "../../src/jobs/infrastructure/postgres-job-repository.js";
+import { controlPlaneMigrations } from "../../src/migrations.js";
+import { createProject } from "../../src/projects/domain/project.js";
+import { PostgresProjectRepository } from "../../src/projects/infrastructure/postgres-project-repository.js";
+import { createQueueLookup } from "../../src/queues/application/queue-lookup.js";
+import { createQueue } from "../../src/queues/domain/queue.js";
+import { PostgresQueueRepository } from "../../src/queues/infrastructure/postgres-queue-repository.js";
+import { ScheduleCoordinator } from "../../src/schedules/application/schedule-coordinator.js";
+import { PostgresScheduleRepository } from "../../src/schedules/infrastructure/postgres-schedule-repository.js";
+import { createDatabase } from "../../src/shared/database/factory.js";
+import { migrate } from "../../src/shared/database/migrate.js";
+import type { Database } from "../../src/shared/database/types.js";
+
+const TEST_TIMEOUT = 120_000;
+const FIVE_MINUTES_MS = 300_000;
+const describeDocker = isDockerAvailable() ? describe : describe.skip;
+
+type ScheduleResponse = Readonly<{
+  id: string;
+  name: string;
+  queue: string;
+  cron: string;
+  enabled: boolean;
+  nextRunAt: string | null;
+  lastRunAt: string | null;
+}>;
+
+describeDocker("recurring schedules", () => {
+  let database: Database | undefined;
+  let postgres: Awaited<ReturnType<typeof createTestPostgres>> | undefined;
+  let app: ReturnType<typeof buildApp>;
+  let jobRepository: PostgresJobRepository;
+  let queueRepository: PostgresQueueRepository;
+  let scheduleRepository: PostgresScheduleRepository;
+  let projectId: string;
+  let otherProjectId: string;
+
+  beforeAll(async () => {
+    postgres = await createTestPostgres();
+    database = createDatabase({ connectionString: postgres.connectionString });
+    await migrate(database, controlPlaneMigrations);
+    const projectRepository = new PostgresProjectRepository(database);
+    queueRepository = new PostgresQueueRepository(database);
+    jobRepository = new PostgresJobRepository(database);
+    scheduleRepository = new PostgresScheduleRepository(database);
+    const project = createProject({ slug: "schedules" });
+    const otherProject = createProject({ slug: "schedules-other" });
+    projectId = project.id;
+    otherProjectId = otherProject.id;
+    await projectRepository.create(project);
+    await projectRepository.create(otherProject);
+    await queueRepository.create(createQueue({
+      projectId,
+      name: "reports",
+      concurrency: 1,
+      maxAttempts: 3,
+      timeoutMs: 1_000,
+      retryPolicy: { strategy: "fixed", baseDelayMs: 0 },
+      enabled: true,
+    }));
+    app = buildApp({ projectRepository, queueRepository, jobRepository, scheduleRepository });
+  }, TEST_TIMEOUT);
+
+  afterAll(async () => {
+    await app?.close();
+    await database?.end();
+    await postgres?.stop();
+  }, TEST_TIMEOUT);
+
+  const coordinatorAt = (now: Date): ScheduleCoordinator => new ScheduleCoordinator({
+    scheduleRepository,
+    jobRepository,
+    queueLookup: createQueueLookup(queueRepository),
+    clock: () => now,
+  });
+
+  const createSchedule = (body: Record<string, unknown>, project = projectId) => app.inject({
+    method: "POST",
+    url: `/api/v1/projects/${project}/schedules`,
+    payload: { name: "nightly", queue: "reports", cron: "*/5 * * * *", type: "report.build", payload: { kind: "daily" }, ...body },
+  });
+
+  const jobsOf = () => jobRepository.list({ projectId, limit: 50 });
+
+  it("validates the definition and keeps names unique inside a project", async () => {
+    const created = await createSchedule({ options: { priority: 7, maxAttempts: 2 } });
+    const schedule = created.json<ScheduleResponse>();
+
+    expect(created.statusCode).toBe(201);
+    expect(schedule).toMatchObject({ name: "nightly", queue: "reports", cron: "*/5 * * * *", enabled: true, lastRunAt: null });
+    expect(Date.parse(schedule.nextRunAt!) % FIVE_MINUTES_MS).toBe(0);
+    expect(Date.parse(schedule.nextRunAt!)).toBeGreaterThan(Date.now());
+    await expect(createSchedule({})).resolves.toMatchObject({ statusCode: 409 });
+    expect((await createSchedule({ name: "broken", cron: "61 * * * *" })).json())
+      .toMatchObject({ error: { code: "INVALID_CRON_EXPRESSION" } });
+    expect((await createSchedule({ name: "nowhere", queue: "missing" })).json())
+      .toMatchObject({ error: { code: "QUEUE_NOT_FOUND" } });
+    await expect(createSchedule({ name: "  " })).resolves.toMatchObject({ statusCode: 400 });
+    await expect(createSchedule({ name: "bad-options", options: { priority: 101 } }))
+      .resolves.toMatchObject({ statusCode: 400 });
+
+    const listed = await app.inject({ method: "GET", url: `/api/v1/projects/${projectId}/schedules` });
+    const foreign = await app.inject({
+      method: "GET",
+      url: `/api/v1/projects/${otherProjectId}/schedules/${schedule.id}`,
+    });
+
+    expect(listed.json<{ items: readonly ScheduleResponse[] }>().items.map(({ id }) => id)).toEqual([schedule.id]);
+    expect(foreign.statusCode).toBe(404);
+  }, TEST_TIMEOUT);
+
+  it("creates one job per due run, even when the same run is processed twice", async () => {
+    const [schedule] = await scheduleRepository.listByProject(projectId);
+    const dueAt = new Date(Date.parse(schedule!.nextRunAt) + 1_000);
+
+    await expect(coordinatorAt(new Date(Date.parse(schedule!.nextRunAt) - 1_000)).runOnce()).resolves.toBe(0);
+    await expect(coordinatorAt(dueAt).runOnce()).resolves.toBe(1);
+    await expect(coordinatorAt(dueAt).runOnce()).resolves.toBe(0);
+
+    const advanced = await scheduleRepository.findById(projectId, schedule!.id);
+    expect(advanced).toMatchObject({
+      lastRunAt: dueAt.toISOString(),
+      nextRunAt: new Date(Date.parse(schedule!.nextRunAt) + FIVE_MINUTES_MS).toISOString(),
+    });
+    await expect(jobsOf()).resolves.toEqual([
+      expect.objectContaining({
+        type: "report.build",
+        status: JobStatus.PENDING,
+        payload: { kind: "daily" },
+        options: { priority: 7, maxAttempts: 2 },
+      }),
+    ]);
+
+    await database!.query("UPDATE job_schedules SET next_run_at = $2 WHERE id = $1", [schedule!.id, schedule!.nextRunAt]);
+    await expect(coordinatorAt(dueAt).runOnce()).resolves.toBe(0);
+    await expect(jobsOf()).resolves.toHaveLength(1);
+    await expect(scheduleRepository.findById(projectId, schedule!.id)).resolves.toMatchObject({
+      nextRunAt: advanced!.nextRunAt,
+    });
+  }, TEST_TIMEOUT);
+
+  it("fires once after a long outage instead of once per missed run", async () => {
+    const [schedule] = await scheduleRepository.listByProject(projectId);
+    const afterOutage = new Date(Date.parse(schedule!.nextRunAt) + 3 * FIVE_MINUTES_MS + 1_000);
+
+    await expect(coordinatorAt(afterOutage).runOnce()).resolves.toBe(1);
+    await expect(coordinatorAt(afterOutage).runOnce()).resolves.toBe(0);
+
+    await expect(jobsOf()).resolves.toHaveLength(2);
+    await expect(scheduleRepository.findById(projectId, schedule!.id)).resolves.toMatchObject({
+      nextRunAt: new Date(Date.parse(schedule!.nextRunAt) + 4 * FIVE_MINUTES_MS).toISOString(),
+    });
+  }, TEST_TIMEOUT);
+
+  it("stops firing while paused and starts from the present when resumed", async () => {
+    const [schedule] = await scheduleRepository.listByProject(projectId);
+    const url = `/api/v1/projects/${projectId}/schedules/${schedule!.id}`;
+    const farFuture = new Date(Date.now() + 365 * 86_400_000);
+
+    const paused = await app.inject({ method: "POST", url: `${url}/pause` });
+    expect(paused.json<ScheduleResponse>()).toMatchObject({ enabled: false, nextRunAt: null });
+    await expect(coordinatorAt(farFuture).runOnce()).resolves.toBe(0);
+
+    const resumed = await app.inject({ method: "POST", url: `${url}/resume` });
+    const nextRunAt = Date.parse(resumed.json<ScheduleResponse>().nextRunAt!);
+    expect(resumed.json<ScheduleResponse>()).toMatchObject({ enabled: true });
+    expect(nextRunAt).toBeGreaterThan(Date.now());
+    expect(nextRunAt).toBeLessThanOrEqual(Date.now() + FIVE_MINUTES_MS);
+
+    await expect(app.inject({ method: "DELETE", url })).resolves.toMatchObject({ statusCode: 204 });
+    await expect(app.inject({ method: "GET", url })).resolves.toMatchObject({ statusCode: 404 });
+    await expect(app.inject({ method: "DELETE", url })).resolves.toMatchObject({ statusCode: 404 });
+    await expect(jobsOf()).resolves.toHaveLength(2);
+  }, TEST_TIMEOUT);
+});

@@ -50,6 +50,8 @@ import { DispatchRedelivery } from "./executions/application/dispatch-redelivery
 import { PostgresJobEventRepository } from "./jobs/infrastructure/postgres-job-event-repository.js";
 import { SchedulerCoordinator } from "./scheduling/application/scheduler-coordinator.js";
 import { handleDeadLetter } from "./dead-letters/application/handle-dead-letter.js";
+import { ScheduleCoordinator } from "./schedules/application/schedule-coordinator.js";
+import { PostgresScheduleRepository } from "./schedules/infrastructure/postgres-schedule-repository.js";
 import { PostgresDeadLetterRepository } from "./dead-letters/infrastructure/postgres-dead-letter-repository.js";
 
 const MILLISECONDS_PER_DAY = 86_400_000;
@@ -74,6 +76,7 @@ const projectRepository = new PostgresProjectRepository(database);
 const workerRepository = new PostgresWorkerRepository(database);
 const projectApiKeyRepository = new PostgresProjectApiKeyRepository(database);
 const deadLetterRepository = new PostgresDeadLetterRepository(database);
+const scheduleRepository = new PostgresScheduleRepository(database);
 const projectLookup = createProjectLookup(projectRepository);
 const messageBus = await RabbitMqMessageBus.connect({ url: environment.rabbitMqUrl });
 const dispatchRedeliveryIntervalMs = environment.dispatchRedeliverySeconds * MILLISECONDS_PER_SECOND;
@@ -90,6 +93,7 @@ const schedulerCoordinator = new SchedulerCoordinator({
   outboxRepository,
   outboxService,
 });
+const scheduleCoordinator = new ScheduleCoordinator({ scheduleRepository, jobRepository, queueLookup });
 const retryCoordinator = new RetryCoordinator({
   jobRepository,
   queueLookup,
@@ -310,6 +314,7 @@ const app = buildApp({
   messageBus,
   projectApiKeyRepository,
   deadLetterRepository,
+  scheduleRepository,
   auth: {
     adminToken: environment.adminToken,
     findProjectIdByApiKey: createProjectApiKeyLookup(projectApiKeyRepository),
@@ -350,6 +355,7 @@ app.addHook("onClose", async () => {
   await dispatchRedelivery?.stop();
   await leaseReaper.stop();
   await retryCoordinator.stop();
+  await scheduleCoordinator.stop();
   await schedulerCoordinator.stop();
   await outboxPublisher.stop();
   await stopDeadLetterIntake();
@@ -380,6 +386,7 @@ installGracefulShutdown({
 await app.listen({ host: "0.0.0.0", port: environment.port });
 outboxPublisher.start();
 schedulerCoordinator.start();
+scheduleCoordinator.start();
 retryCoordinator.start();
 leaseReaper.start();
 dispatchRedelivery?.start();

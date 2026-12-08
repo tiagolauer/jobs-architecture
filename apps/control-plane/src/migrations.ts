@@ -42,6 +42,7 @@ import {
 } from "./jobs/infrastructure/job-event-start-rejected-migration.js";
 import { jobPriorityMigration } from "./jobs/infrastructure/job-priority-migration.js";
 import { jobFinishedAtMigration } from "./jobs/infrastructure/job-finished-at-migration.js";
+import { schedulesMigration } from "./schedules/infrastructure/schedules-migration.js";
 import { deadLettersMigration } from "./dead-letters/infrastructure/dead-letters-migration.js";
 import { workerProtocolRevisionMigration } from "./workers/infrastructure/worker-protocol-revision-migration.js";
 import { projectApiKeysMultipleMigration } from "./projects/infrastructure/project-api-keys-multiple-migration.js";
@@ -91,4 +92,5 @@ export const controlPlaneMigrations: readonly Migration[] = [
   deadLettersMigration,
   jobPriorityMigration,
   jobFinishedAtMigration,
+  schedulesMigration,
 ];

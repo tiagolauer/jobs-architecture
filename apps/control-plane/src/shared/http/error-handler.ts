@@ -9,6 +9,9 @@ export type PublicErrorCode =
   | "EXECUTION_NOT_FOUND"
   | "WORKER_NOT_FOUND"
   | "API_KEY_NOT_FOUND"
+  | "SCHEDULE_NOT_FOUND"
+  | "SCHEDULE_NAME_ALREADY_EXISTS"
+  | "INVALID_CRON_EXPRESSION"
   | "PROJECT_SLUG_ALREADY_EXISTS"
   | "QUEUE_NAME_ALREADY_EXISTS"
   | "IDEMPOTENCY_KEY_CONFLICT"
@@ -28,6 +31,9 @@ const messages: Readonly<Record<PublicErrorCode, string>> = {
   EXECUTION_NOT_FOUND: "Execution not found",
   WORKER_NOT_FOUND: "Worker not found",
   API_KEY_NOT_FOUND: "API key not found",
+  SCHEDULE_NOT_FOUND: "Schedule not found",
+  SCHEDULE_NAME_ALREADY_EXISTS: "Schedule name already exists",
+  INVALID_CRON_EXPRESSION: "Cron expression is not valid",
   PROJECT_SLUG_ALREADY_EXISTS: "Project slug already exists",
   QUEUE_NAME_ALREADY_EXISTS: "Queue name already exists",
   IDEMPOTENCY_KEY_CONFLICT: "Idempotency key conflicts with a different request",

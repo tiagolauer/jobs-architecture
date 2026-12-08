@@ -19,6 +19,8 @@ import { registerErrorHandler } from "./shared/http/error-handler.js";
 import type { OutboxRepository } from "./shared/outbox/application/outbox-repository.js";
 import type { OutboxService } from "./shared/outbox/application/outbox-service.js";
 import type { MessageBus } from "@jobs-architecture/protocol";
+import type { ScheduleRepository } from "./schedules/application/schedule-repository.js";
+import { registerScheduleRoutes } from "./schedules/http/schedule-routes.js";
 import type { WorkerRepository } from "./workers/application/worker-repository.js";
 import { registerWorkerRoutes } from "./workers/http/worker-routes.js";
 
@@ -34,6 +36,7 @@ type BuildAppDependencies = Readonly<{
   messageBus?: MessageBus;
   projectApiKeyRepository?: ProjectApiKeyRepository;
   deadLetterRepository?: DeadLetterRepository;
+  scheduleRepository?: ScheduleRepository;
   auth?: AuthConfig;
   observability?: ObservabilityConfig;
   logger?: FastifyServerOptions["logger"];
@@ -51,6 +54,7 @@ export const buildApp = ({
   messageBus,
   projectApiKeyRepository,
   deadLetterRepository,
+  scheduleRepository,
   auth,
   observability = {},
   logger = false,
@@ -99,6 +103,14 @@ export const buildApp = ({
   }
   if (deadLetterRepository) {
     registerDeadLetterRoutes(app, { deadLetterRepository });
+  }
+  if (scheduleRepository) {
+    registerScheduleRoutes(app, {
+      projectLookup,
+      queueLookup,
+      listQueues: (projectId) => queueRepository.listByProject(projectId),
+      scheduleRepository,
+    });
   }
 
   return app;
