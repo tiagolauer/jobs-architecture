@@ -55,6 +55,23 @@ export class PostgresOutboxRepository implements OutboxRepository, OutboxPublish
     );
   }
 
+  async deletePublishedBefore(cutoff: Date, limit: number): Promise<number> {
+    const { rowCount } = await this.database.query(
+      `DELETE FROM ${EVENTS_OUTBOX_TABLE}
+      WHERE id IN (
+        SELECT id
+        FROM ${EVENTS_OUTBOX_TABLE}
+        WHERE published_at IS NOT NULL AND published_at < $1
+        ORDER BY published_at
+        LIMIT $2
+        FOR UPDATE SKIP LOCKED
+      )`,
+      [cutoff.toISOString(), limit],
+    );
+
+    return rowCount ?? 0;
+  }
+
   async publishBatch(
     limit: number,
     publish: (event: OutboxEvent) => Promise<void>,

@@ -34,7 +34,7 @@ Rejected because it would mix execution delivery with the Job model and duplicat
 - Multiple publishers can claim different rows concurrently.
 - Dispatch is asynchronous and depends on the publisher loop.
 - A broker confirm followed by failure before the database marks the row can publish the same request again. Consumers and handlers must tolerate this at-least-once window.
-- Published rows require an operational retention or cleanup policy outside this milestone.
+- Published rows are removed after the retention window defined in [ADR 024](024-operational-data-retention.md).
 
 ## Related
 

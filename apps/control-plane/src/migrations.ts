@@ -26,6 +26,9 @@ import { jobEventTerminalConflictMigration } from "./jobs/infrastructure/job-eve
 import { jobEventTerminalConflictValidationMigration } from "./jobs/infrastructure/job-event-terminal-conflict-validation-migration.js";
 import { jobCancellationMigration } from "./jobs/infrastructure/job-cancellation-migration.js";
 import { jobCancellationValidationMigration } from "./jobs/infrastructure/job-cancellation-validation-migration.js";
+import { jobEventsRetentionIndexMigration } from "./jobs/infrastructure/job-events-retention-index-migration.js";
+import { inboxRetentionIndexMigration } from "./shared/inbox/inbox-retention.js";
+import { outboxRetentionIndexesMigration } from "./shared/outbox/infrastructure/outbox-retention-indexes-migration.js";
 import type { Migration } from "./shared/database/types.js";
 
 export const controlPlaneMigrations: readonly Migration[] = [
@@ -57,4 +60,7 @@ export const controlPlaneMigrations: readonly Migration[] = [
   jobEventTerminalConflictValidationMigration,
   executionTimeoutMigration,
   executionTimeoutValidationMigration,
+  outboxRetentionIndexesMigration,
+  inboxRetentionIndexMigration,
+  jobEventsRetentionIndexMigration,
 ];

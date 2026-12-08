@@ -2,7 +2,9 @@ import type { JsonValue } from "@jobs-architecture/protocol";
 import type { Database, DatabaseSession } from "../../shared/database/types.js";
 import type { JobEventRepository } from "../application/job-event-repository.js";
 import type { JobEvent, JobEventType } from "../domain/job-event.js";
+import { TERMINAL_JOB_STATUSES } from "../domain/job-status.js";
 import { JOB_EVENTS_TABLE } from "./job-events-migration.js";
+import { JOBS_TABLE } from "./jobs-migration.js";
 
 type JobEventRow = Readonly<{
   id: string;
@@ -41,6 +43,24 @@ export class PostgresJobEventRepository implements JobEventRepository {
         event.occurredAt,
       ],
     );
+  }
+
+  async deleteForFinishedJobsBefore(cutoff: Date, limit: number): Promise<number> {
+    const { rowCount } = await this.database.query(
+      `DELETE FROM ${JOB_EVENTS_TABLE}
+      WHERE id IN (
+        SELECT events.id
+        FROM ${JOB_EVENTS_TABLE} AS events
+        JOIN ${JOBS_TABLE} AS jobs ON jobs.id = events.job_id
+        WHERE events.occurred_at < $1 AND jobs.status = ANY($3::text[])
+        ORDER BY events.occurred_at
+        LIMIT $2
+        FOR UPDATE OF events SKIP LOCKED
+      )`,
+      [cutoff.toISOString(), limit, TERMINAL_JOB_STATUSES],
+    );
+
+    return rowCount ?? 0;
   }
 
   async listByJob(
