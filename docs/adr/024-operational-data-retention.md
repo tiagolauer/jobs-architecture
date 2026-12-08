@@ -18,7 +18,7 @@ Run a Retention Sweeper inside the control plane. Once at startup and then hourl
 
 The cutoff is `RETENTION_DAYS` (default 7; `0` disables the sweeper). A sweep deletes at most 100 batches per table. Indexes on `published_at`, `processed_at` and `occurred_at` support the deletes, and a partial index on unpublished Outbox rows supports the publisher scan.
 
-Jobs and Executions are the system of record and are not swept.
+Jobs and Executions are the system of record and are not swept by this window. [ADR 030](030-job-priority-and-retention.md) adds a separate, opt-in window for finished Jobs.
 
 ## Alternatives
 
@@ -39,7 +39,7 @@ Rejected because recent rows are the evidence used to diagnose publication probl
 - The three tables stay proportional to recent traffic.
 - Inbox deduplication covers the retention window only. A message redelivered after its row is swept is processed again; terminal handlers are idempotent, so platform state is preserved.
 - Reliability history of finished Jobs is lost after the window.
-- Job and Execution growth is still unbounded and needs its own decision.
+- Job and Execution growth is unbounded unless `JOB_RETENTION_DAYS` is set. See [ADR 030](030-job-priority-and-retention.md).
 
 ## Related
 

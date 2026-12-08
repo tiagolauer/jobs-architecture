@@ -14,7 +14,7 @@ Enforce `concurrency` in the control plane as a limit on Jobs that hold a slot: 
 
 Every dispatch path already locks the queue row. Under that lock it counts slot-holding Jobs and dispatches only when the count is below the limit, which makes the check race-free across control plane instances.
 
-- Submission leaves the Job `pending` when the queue is full. It also defers when older `pending` Jobs exist, so freed slots are granted in submission order instead of to whoever submits next.
+- Submission leaves the Job `pending` when the queue is full. It also defers when older `pending` Jobs exist, so freed slots are granted in submission order instead of to whoever submits next. [ADR 030](030-job-priority-and-retention.md) puts priority ahead of submission order.
 - The scheduler picks the oldest pending Job among active queues that have a free slot, so a saturated queue does not block others. A due scheduled Job in a full queue is promoted to `pending`.
 - The retry coordinator skips due retries of full queues. A `retrying` Job does not hold a slot while it waits.
 

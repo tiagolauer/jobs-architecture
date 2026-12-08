@@ -12,7 +12,7 @@ Issues and pull requests are welcome. There is no support commitment. To report 
 
 ## What it does
 
-- Submits immediate or scheduled jobs, with idempotency keys.
+- Submits immediate, delayed or recurring jobs, with idempotency keys and a per-job priority.
 - Retries with fixed or exponential backoff and jitter, up to a per-queue or per-job attempt limit.
 - Detects crashed workers through heartbeat-renewed leases and retries their work with a higher fencing token.
 - Enforces a per-queue concurrency limit, execution timeouts and cooperative cancellation.
@@ -99,6 +99,7 @@ docker compose -f infra/docker/compose.yaml --profile app up -d --build
 | `PORT` | `3000` | HTTP port. |
 | `LOG_LEVEL` | `info` | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent`. |
 | `RETENTION_DAYS` | `7` | Age after which published outbox rows, processed inbox rows, stored dead letters and events of finished jobs are deleted. `0` disables the sweeper. |
+| `JOB_RETENTION_DAYS` | `0` | Age after which finished jobs are deleted with their executions, events and idempotency keys. `0` keeps them forever. |
 | `DISPATCH_REDELIVERY_SECONDS` | `60` | Interval after which a dispatched execution that no worker started is requested again. Requests expire in the broker after the same interval. `0` disables both. |
 | `SHUTDOWN_TIMEOUT_MS` | `30000` | Time allowed for a graceful shutdown before the process exits with an error. |
 
@@ -137,12 +138,15 @@ All `/api` routes require `Authorization: Bearer <token>`. The admin token can c
 | `GET /api/v1/projects/:projectId/queues/:queueId` | Get a queue. |
 | `PATCH /api/v1/projects/:projectId/queues/:queueId` | Change `concurrency`, `maxAttempts`, `timeoutMs` or `retryPolicy`. Takes effect on the next dispatch or retry decision; attempts already dispatched keep what they were sent with. |
 | `POST /api/v1/projects/:projectId/queues/:queueId/pause`, `/resume` | Stop or restart dispatch for a queue. |
-| `POST /api/v1/projects/:projectId/jobs` | Submit a job. Accepts `scheduledAt`, `options.maxAttempts`, `options.timeoutMs` and an `Idempotency-Key` header. |
+| `POST /api/v1/projects/:projectId/jobs` | Submit a job. Accepts `scheduledAt`, `options.maxAttempts`, `options.timeoutMs`, `options.priority` (-100 to 100, higher first inside its queue) and an `Idempotency-Key` header. |
 | `GET /api/v1/projects/:projectId/jobs` | List jobs, newest first. Filters: `status`, `queue`. Pagination: `limit` (1 to 200, default 50) and `cursor`. |
 | `GET /api/v1/projects/:projectId/jobs/:jobId` | Get a job. |
 | `POST /api/v1/projects/:projectId/jobs/:jobId/cancel` | Cancel a pending, scheduled, retrying or queued job, or request cancellation of a running one. |
 | `GET /api/v1/projects/:projectId/jobs/:jobId/executions` | List the attempts of a job. |
 | `GET /api/v1/projects/:projectId/executions/:executionId` | Get one attempt. |
+| `POST`, `GET /api/v1/projects/:projectId/schedules` | Create or list recurring schedules. A schedule takes `name`, `queue`, `cron` (five fields, UTC), `type`, `payload` and the same `options` as a job. |
+| `GET`, `DELETE /api/v1/projects/:projectId/schedules/:scheduleId` | Get or delete a schedule. |
+| `POST /api/v1/projects/:projectId/schedules/:scheduleId/pause`, `/resume` | Stop or restart a schedule. Resuming continues from the present; missed runs are not replayed. |
 | `GET /api/v1/projects/:projectId/workers` | List workers. Filter: `status` (`online`, `offline`). |
 | `GET /api/v1/projects/:projectId/workers/:workerId` | Get a worker, including the protocol revision it announced and whether it matches the control plane. |
 | `POST /api/v1/projects/:projectId/workers/:workerId/drain` | Ask a worker to finish its active work and stop. |
@@ -170,7 +174,7 @@ Metrics worth alerting on:
 
 Messages a consumer rejects are copied to the RabbitMQ queue `runner.dead-letter` with their reason and source queue. The control plane drains that queue into PostgreSQL, where `GET /api/v1/dead-letters` lists them. If a worker could not read an execution request, the job behind it is marked dead instead of being redelivered forever. A `runner.dead-letter` depth that keeps growing means the control plane is not draining it.
 
-Jobs and executions are never deleted. The retention sweeper only trims the outbox, the inbox, stored dead letters and events of finished jobs.
+By default jobs and executions are never deleted: the retention sweeper only trims the outbox, the inbox, stored dead letters and events of finished jobs. Set `JOB_RETENTION_DAYS` to also delete finished jobs.
 
 All workers of a project consume a queue from one RabbitMQ queue, `work.{projectId}.{queue}`. Versions before this used `worker.{projectId}.{name}.{queue}`; delete those queues after upgrading, or they keep receiving copies nobody reads.
 
@@ -191,6 +195,8 @@ Integration, end-to-end and failure suites start PostgreSQL and RabbitMQ through
 - While no worker serves a queue, its dispatched jobs keep their concurrency slots. Requests are delivered again automatically, but only cancelling the jobs frees the slots.
 - Handlers do not start while the control plane is down: a worker waits for its start to be accepted.
 - Cancellation and timeouts are cooperative: a handler that ignores its `AbortSignal` keeps running.
+- Schedules run in UTC, are not edited in place and do not prevent overlap: a job that outlives its period does not stop the next one from being created.
+- Priority orders the pending jobs of one queue. It does not preempt running work, and a steady stream of high-priority jobs starves the rest.
 
 ## License
 

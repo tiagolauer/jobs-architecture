@@ -17,7 +17,7 @@ This document records the reliability guarantees implemented through Milestone 4
 | Automatic retry | Yes. Retryable failures and abandoned Executions follow queue policy until success or `DEAD`. |
 | Backoff | Yes. Fixed and exponential strategies are supported, with a 300-second maximum delay. Each delay is shortened by up to 20% of random jitter. |
 | Scheduled dispatch | Yes. A Job with a future `scheduledAt` is persisted as `scheduled` and dispatched once after it becomes due, within the scheduler polling interval. |
-| Concurrency limit | Yes. At most `concurrency` Jobs of a queue are `queued`, `running` or `cancelling` at once; the rest wait as `pending` and are released in submission order. |
+| Concurrency limit | Yes. At most `concurrency` Jobs of a queue are `queued`, `running` or `cancelling` at once; the rest wait as `pending` and are released by priority, then in submission order. |
 | Pause and resume | Yes. A paused queue accepts submissions and dispatches nothing new; resume drains the backlog through the scheduler. |
 | Execution timeout | Cooperative. The worker aborts the handler's signal at the deadline and reports `TIMED_OUT`; lease expiry covers a worker that cannot run its timer. |
 | Start admission | Yes. A worker runs a handler only after the control plane accepts its `execution.started`. Starts for cancelled, finished or foreign Executions are rejected and never reach the handler. |
