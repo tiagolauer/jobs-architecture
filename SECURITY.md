@@ -1,0 +1,19 @@
+# Security
+
+This project is a personal engineering lab. The maintainer does not operate any deployment of it, and reports are read by one person in their spare time, so there is no response-time guarantee. Reports are still welcome.
+
+## Reporting a vulnerability
+
+Use GitHub's private vulnerability reporting: open the **Security** tab of this repository and choose **Report a vulnerability**. Please do not open a public issue for something exploitable.
+
+Include the commit you tested, what an attacker can do and the steps to reproduce it.
+
+## Known by design
+
+These are documented limits, not vulnerabilities:
+
+- `/health/live`, `/health/ready` and `/metrics` are not authenticated. Keep the control plane port on a private network.
+- Workers authenticate only with their RabbitMQ credentials. Isolation between projects on the worker side depends on broker permissions.
+- `infra/docker/compose.yaml` starts PostgreSQL and RabbitMQ with default development credentials. It is meant for local use.
+
+The full list is in the [README](README.md#known-limits).

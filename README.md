@@ -4,6 +4,12 @@ A distributed job platform built to make its reliability trade-offs explicit. A 
 
 Delivery is **at least once**. The platform keeps its own state consistent under duplicates, crashes and broker outages, but a handler can run more than once. [Execution semantics](docs/architecture/execution-semantics.md) lists every guarantee and every remaining failure window.
 
+## Status
+
+This is a personal engineering lab, not a product. It is built and tested end to end, but it has never run in production and has a single maintainer. There is no compatibility promise: the HTTP API, the message protocol and the database schema can change between commits, and the packages are not published to npm.
+
+Issues and pull requests are welcome. There is no support commitment. To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
 ## What it does
 
 - Submits immediate or scheduled jobs, with idempotency keys.
