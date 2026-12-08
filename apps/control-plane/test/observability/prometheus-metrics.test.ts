@@ -84,6 +84,23 @@ describe("PrometheusMetrics", () => {
     );
   });
 
+  it("counts finished executions and records how long they waited and ran", async () => {
+    const metrics = new PrometheusMetrics({ stateReader: createReader([emptyState]), collectProcessMetrics: false });
+
+    metrics.observeExecutionFinished({ status: "succeeded", startDelaySeconds: 0.2, durationSeconds: 3 });
+    metrics.observeExecutionFinished({ status: "succeeded", startDelaySeconds: undefined, durationSeconds: undefined });
+    metrics.observeExecutionFinished({ status: "failed", startDelaySeconds: 0.4, durationSeconds: 0.01 });
+    metrics.observeStartDecision({ decision: "accepted", durationSeconds: 0.004 });
+    const { body } = await metrics.render();
+
+    expect(body).toContain('runner_executions_finished_total{status="succeeded"} 2');
+    expect(body).toContain('runner_executions_finished_total{status="failed"} 1');
+    expect(body).toContain('runner_execution_duration_seconds_count{status="succeeded"} 1');
+    expect(body).toContain('runner_execution_duration_seconds_bucket{le="5",status="succeeded"} 1');
+    expect(body).toContain("runner_execution_start_delay_seconds_count 2");
+    expect(body).toContain('runner_start_decision_duration_seconds_bucket{le="0.005",decision="accepted"} 1');
+  });
+
   it("includes process metrics by default", async () => {
     const metrics = new PrometheusMetrics({ stateReader: createReader([emptyState]) });
 

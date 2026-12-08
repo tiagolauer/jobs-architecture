@@ -50,6 +50,8 @@ import { DispatchRedelivery } from "./executions/application/dispatch-redelivery
 import { PostgresJobEventRepository } from "./jobs/infrastructure/postgres-job-event-repository.js";
 import { SchedulerCoordinator } from "./scheduling/application/scheduler-coordinator.js";
 import { handleDeadLetter } from "./dead-letters/application/handle-dead-letter.js";
+import type { ExecutionOutcome } from "./executions/domain/execution-outcome.js";
+import type { DatabaseSession } from "./shared/database/types.js";
 import { ScheduleCoordinator } from "./schedules/application/schedule-coordinator.js";
 import { PostgresScheduleRepository } from "./schedules/infrastructure/postgres-schedule-repository.js";
 import { PostgresDeadLetterRepository } from "./dead-letters/infrastructure/postgres-dead-letter-repository.js";
@@ -156,6 +158,27 @@ const jobRetentionTargets: readonly RetentionTarget[] = environment.jobRetention
   : [];
 const retentionTargets = [...operationalRetentionTargets, ...jobRetentionTargets];
 const retentionSweeper = retentionTargets.length > 0 ? new RetentionSweeper({ targets: retentionTargets }) : undefined;
+const metrics = new PrometheusMetrics({ stateReader: new PostgresPlatformStateReader(database) });
+const reportTerminalExecution = async (
+  message: Readonly<{ messageId: string; messageType: string }>,
+  handle: (transaction: DatabaseSession) => Promise<ExecutionOutcome | undefined>,
+): Promise<void> => {
+  const outcomes: ExecutionOutcome[] = [];
+
+  await processInboxMessage({
+    database,
+    messageId: message.messageId,
+    messageType: message.messageType,
+    handler: async (transaction) => {
+      const outcome = await handle(transaction);
+
+      if (outcome) {
+        outcomes.push(outcome);
+      }
+    },
+  });
+  outcomes.forEach((outcome) => metrics.observeExecutionFinished(outcome));
+};
 const unsubscribeWorkerRegistrations = await messageBus.subscribe({
   queueName: "control-plane.worker-registrations",
   routingKey: "project.*.worker.registered",
@@ -203,6 +226,7 @@ const unsubscribeExecutionStarted = await messageBus.subscribe({
   parsePayload: (payload) => executionStartedPayloadSchema.parse(payload),
   onMessage: async (message, acknowledgement) => {
     const parsedMessage = executionStartedSchema.parse(message);
+    const receivedAt = performance.now();
     await processInboxMessage({
       database,
       messageId: parsedMessage.messageId,
@@ -217,11 +241,15 @@ const unsubscribeExecutionStarted = await messageBus.subscribe({
         });
       },
     });
-    await publishExecutionStartDecision({
+    const decision = await publishExecutionStartDecision({
       executionRepository,
       jobRepository,
       messageBus,
       message: parsedMessage,
+    });
+    metrics.observeStartDecision({
+      decision,
+      durationSeconds: (performance.now() - receivedAt) / MILLISECONDS_PER_SECOND,
     });
     acknowledgement.ack();
   },
@@ -233,18 +261,13 @@ const unsubscribeExecutionSucceeded = await messageBus.subscribe({
   parsePayload: (payload) => executionSucceededPayloadSchema.parse(payload),
   onMessage: async (message, acknowledgement) => {
     const parsedMessage = executionSucceededSchema.parse(message);
-    await processInboxMessage({
-      database,
-      messageId: parsedMessage.messageId,
-      messageType: parsedMessage.messageType,
-      handler: (transaction) => handleExecutionSucceeded({
-        executionRepository,
-        jobRepository,
-        jobEventRepository,
-        message: parsedMessage,
-        database: transaction,
-      }),
-    });
+    await reportTerminalExecution(parsedMessage, (transaction) => handleExecutionSucceeded({
+      executionRepository,
+      jobRepository,
+      jobEventRepository,
+      message: parsedMessage,
+      database: transaction,
+    }));
     acknowledgement.ack();
   },
 });
@@ -255,19 +278,14 @@ const unsubscribeExecutionFailed = await messageBus.subscribe({
   parsePayload: (payload) => executionFailedPayloadSchema.parse(payload),
   onMessage: async (message, acknowledgement) => {
     const parsedMessage = executionFailedSchema.parse(message);
-    await processInboxMessage({
-      database,
-      messageId: parsedMessage.messageId,
-      messageType: parsedMessage.messageType,
-      handler: (transaction) => handleExecutionFailed({
-        executionRepository,
-        jobRepository,
-        jobEventRepository,
-        queueLookup,
-        message: parsedMessage,
-        database: transaction,
-      }),
-    });
+    await reportTerminalExecution(parsedMessage, (transaction) => handleExecutionFailed({
+      executionRepository,
+      jobRepository,
+      jobEventRepository,
+      queueLookup,
+      message: parsedMessage,
+      database: transaction,
+    }));
     acknowledgement.ack();
   },
 });
@@ -278,18 +296,13 @@ const unsubscribeExecutionCancelled = await messageBus.subscribe({
   parsePayload: (payload) => executionCancelledPayloadSchema.parse(payload),
   onMessage: async (message, acknowledgement) => {
     const parsedMessage = executionCancelledSchema.parse(message);
-    await processInboxMessage({
-      database,
-      messageId: parsedMessage.messageId,
-      messageType: parsedMessage.messageType,
-      handler: (transaction) => handleExecutionCancelled({
-        executionRepository,
-        jobRepository,
-        jobEventRepository,
-        message: parsedMessage,
-        database: transaction,
-      }),
-    });
+    await reportTerminalExecution(parsedMessage, (transaction) => handleExecutionCancelled({
+      executionRepository,
+      jobRepository,
+      jobEventRepository,
+      message: parsedMessage,
+      database: transaction,
+    }));
     acknowledgement.ack();
   },
 });
@@ -320,7 +333,7 @@ const app = buildApp({
     findProjectIdByApiKey: createProjectApiKeyLookup(projectApiKeyRepository),
   },
   observability: {
-    metrics: new PrometheusMetrics({ stateReader: new PostgresPlatformStateReader(database) }),
+    metrics,
     metricsToken: environment.metricsToken,
     readinessChecks: [
       {

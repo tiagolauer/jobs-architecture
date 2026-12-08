@@ -5,6 +5,7 @@ import { createJobEvent, JobEventType } from "../../jobs/domain/job-event.js";
 import type { QueueLookup } from "../../queues/application/queue-lookup.js";
 import { ExecutionNotFoundError } from "../domain/errors.js";
 import { transitionExecution } from "../domain/execution-state-machine.js";
+import { describeExecutionOutcome, type ExecutionOutcome } from "../domain/execution-outcome.js";
 import { ExecutionStatus } from "../domain/execution-status.js";
 import type { ExecutionRepository } from "./execution-repository.js";
 import type { DatabaseSession } from "../../shared/database/types.js";
@@ -33,7 +34,7 @@ export const handleExecutionFailed = async ({
   database,
   now = () => new Date(),
   random,
-}: HandleExecutionFailedInput): Promise<void> => {
+}: HandleExecutionFailedInput): Promise<ExecutionOutcome | undefined> => {
   const requestedStatus = message.payload.error.type === "ExecutionTimeoutError"
     ? ExecutionStatus.TIMED_OUT
     : ExecutionStatus.FAILED;
@@ -55,7 +56,7 @@ export const handleExecutionFailed = async ({
   });
 
   if (disposition === "duplicate") {
-    return;
+    return undefined;
   }
 
   const job = await jobRepository.findByJobId(execution.jobId, database);
@@ -77,7 +78,7 @@ export const handleExecutionFailed = async ({
       processedAt: now(),
       database,
     });
-    return;
+    return undefined;
   }
 
   await executionRepository.save({
@@ -107,4 +108,6 @@ export const handleExecutionFailed = async ({
     random,
   });
   await jobEventRepository.create(retryEvent, database);
+
+  return describeExecutionOutcome(execution, requestedStatus, message.payload.completedAt);
 };

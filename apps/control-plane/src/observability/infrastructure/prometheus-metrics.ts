@@ -1,10 +1,16 @@
-import { collectDefaultMetrics, Gauge, Histogram, Registry } from "prom-client";
+import { collectDefaultMetrics, Counter, Gauge, Histogram, Registry } from "prom-client";
+import type { ExecutionOutcome } from "../../executions/domain/execution-outcome.js";
 import type { PlatformStateReader } from "../application/platform-state.js";
 
 export type HttpRequestObservation = Readonly<{
   method: string;
   route: string;
   statusCode: number;
+  durationSeconds: number;
+}>;
+
+export type StartDecisionObservation = Readonly<{
+  decision: string;
   durationSeconds: number;
 }>;
 
@@ -20,6 +26,9 @@ export type PrometheusMetricsInput = Readonly<{
 }>;
 
 const HTTP_DURATION_BUCKETS_SECONDS = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5];
+const START_DECISION_BUCKETS_SECONDS = [0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1];
+const START_DELAY_BUCKETS_SECONDS = [0.01, 0.05, 0.1, 0.25, 0.5, 1, 5, 15, 60, 300];
+const EXECUTION_DURATION_BUCKETS_SECONDS = [0.05, 0.25, 1, 5, 15, 60, 300, 900, 3_600];
 
 export class PrometheusMetrics {
   private readonly registry = new Registry();
@@ -31,6 +40,10 @@ export class PrometheusMetrics {
   private readonly outboxOldestPendingAge: Gauge;
   private readonly workersOnline: Gauge;
   private readonly httpRequestDuration: Histogram<"method" | "route" | "status_code">;
+  private readonly executionsFinished: Counter<"status">;
+  private readonly executionDuration: Histogram<"status">;
+  private readonly executionStartDelay: Histogram;
+  private readonly startDecisionDuration: Histogram<"decision">;
 
   constructor({ stateReader, clock = () => new Date(), collectProcessMetrics = true }: PrometheusMetricsInput) {
     this.stateReader = stateReader;
@@ -70,6 +83,33 @@ export class PrometheusMetrics {
       registers: [this.registry],
     });
 
+    this.executionsFinished = new Counter({
+      name: "runner_executions_finished_total",
+      help: "Executions finished by a worker report, by final status",
+      labelNames: ["status"],
+      registers: [this.registry],
+    });
+    this.executionDuration = new Histogram({
+      name: "runner_execution_duration_seconds",
+      help: "Time between the accepted start and the worker report, by final status",
+      labelNames: ["status"],
+      buckets: EXECUTION_DURATION_BUCKETS_SECONDS,
+      registers: [this.registry],
+    });
+    this.executionStartDelay = new Histogram({
+      name: "runner_execution_start_delay_seconds",
+      help: "Time between dispatch and the start a worker reported",
+      buckets: START_DELAY_BUCKETS_SECONDS,
+      registers: [this.registry],
+    });
+    this.startDecisionDuration = new Histogram({
+      name: "runner_start_decision_duration_seconds",
+      help: "Time the control plane takes to decide a start request and publish the answer",
+      labelNames: ["decision"],
+      buckets: START_DECISION_BUCKETS_SECONDS,
+      registers: [this.registry],
+    });
+
     if (collectProcessMetrics) {
       collectDefaultMetrics({ register: this.registry });
     }
@@ -77,6 +117,22 @@ export class PrometheusMetrics {
 
   observeHttpRequest({ method, route, statusCode, durationSeconds }: HttpRequestObservation): void {
     this.httpRequestDuration.observe({ method, route, status_code: String(statusCode) }, durationSeconds);
+  }
+
+  observeExecutionFinished({ status, startDelaySeconds, durationSeconds }: ExecutionOutcome): void {
+    this.executionsFinished.inc({ status });
+
+    if (durationSeconds !== undefined) {
+      this.executionDuration.observe({ status }, durationSeconds);
+    }
+
+    if (startDelaySeconds !== undefined) {
+      this.executionStartDelay.observe(startDelaySeconds);
+    }
+  }
+
+  observeStartDecision({ decision, durationSeconds }: StartDecisionObservation): void {
+    this.startDecisionDuration.observe({ decision }, durationSeconds);
   }
 
   async render(): Promise<RenderedMetrics> {

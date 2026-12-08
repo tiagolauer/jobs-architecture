@@ -6,6 +6,7 @@ import { transitionJob } from "../../jobs/domain/job-state-machine.js";
 import { JobStatus } from "../../jobs/domain/job-status.js";
 import { ExecutionNotFoundError } from "../domain/errors.js";
 import { transitionExecution } from "../domain/execution-state-machine.js";
+import { describeExecutionOutcome, type ExecutionOutcome } from "../domain/execution-outcome.js";
 import { ExecutionStatus } from "../domain/execution-status.js";
 import type { ExecutionRepository } from "./execution-repository.js";
 import type { DatabaseSession } from "../../shared/database/types.js";
@@ -28,7 +29,7 @@ export const handleExecutionSucceeded = async ({
   message,
   database,
   now = () => new Date(),
-}: HandleExecutionSucceededInput): Promise<void> => {
+}: HandleExecutionSucceededInput): Promise<ExecutionOutcome | undefined> => {
   const execution = await executionRepository.findById(
     message.payload.executionId,
     database,
@@ -47,7 +48,7 @@ export const handleExecutionSucceeded = async ({
   });
 
   if (disposition === "duplicate") {
-    return;
+    return undefined;
   }
 
   const job = await jobRepository.findByJobId(execution.jobId, database);
@@ -69,7 +70,7 @@ export const handleExecutionSucceeded = async ({
       processedAt: now(),
       database,
     });
-    return;
+    return undefined;
   }
 
   await executionRepository.save({
@@ -93,4 +94,6 @@ export const handleExecutionSucceeded = async ({
       status: transitionJob(job.status, JobStatus.SUCCEEDED),
     }, database);
   }
+
+  return describeExecutionOutcome(execution, ExecutionStatus.SUCCEEDED, message.payload.completedAt);
 };

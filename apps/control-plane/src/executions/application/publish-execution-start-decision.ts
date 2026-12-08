@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   executionStartDecisionRoutingKey,
   type ExecutionStartDecidedMessage,
+  type ExecutionStartDecision,
   type ExecutionStarted,
   type MessageBus,
 } from "@jobs-architecture/protocol";
@@ -23,7 +24,7 @@ export const publishExecutionStartDecision = async ({
   messageBus,
   message,
   now = () => new Date(),
-}: PublishExecutionStartDecisionInput): Promise<void> => {
+}: PublishExecutionStartDecisionInput): Promise<ExecutionStartDecision> => {
   const { executionId, jobId, projectId, workerId } = message.payload;
   const execution = await executionRepository.findById(executionId);
   const job = execution ? await jobRepository.findByJobId(execution.jobId) : undefined;
@@ -42,4 +43,6 @@ export const publishExecutionStartDecision = async ({
   };
 
   await messageBus.publish(executionStartDecisionRoutingKey(projectId, workerId), decided);
+
+  return decided.payload.decision;
 };
