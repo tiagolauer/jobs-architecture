@@ -128,7 +128,10 @@ All `/api` routes require `Authorization: Bearer <token>`. The admin token can c
 | `POST /api/v1/projects` | Create a project and return its API key. Admin only. |
 | `GET /api/v1/projects` | List projects. Admin only. |
 | `GET /api/v1/projects/:projectId` | Get a project. |
-| `POST /api/v1/projects/:projectId/api-key` | Replace the project API key. The previous key stops working. |
+| `POST /api/v1/projects/:projectId/api-key` | Replace every API key of the project with a new one. All previous keys stop working. |
+| `GET /api/v1/projects/:projectId/api-keys` | List the project's API keys: id, name and creation time. Key values are never returned again. |
+| `POST /api/v1/projects/:projectId/api-keys` | Issue an additional named key and return its value once. Existing keys keep working. |
+| `DELETE /api/v1/projects/:projectId/api-keys/:keyId` | Revoke one key. |
 | `POST`, `GET /api/v1/projects/:projectId/queues` | Create or list queues. |
 | `GET /api/v1/projects/:projectId/queues/:queueId` | Get a queue. |
 | `POST /api/v1/projects/:projectId/queues/:queueId/pause`, `/resume` | Stop or restart dispatch for a queue. |

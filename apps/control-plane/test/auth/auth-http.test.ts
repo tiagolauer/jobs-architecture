@@ -85,14 +85,77 @@ describe("API authentication", () => {
     await expect(app.inject({ method: "GET", url: "/health/ready" })).resolves.toMatchObject({ statusCode: 200 });
   });
 
+  it("manages several keys per project without ever listing a secret", async () => {
+    const { app } = createApp();
+    const project = await createProject(app, "several-keys");
+    const other = await createProject(app, "several-keys-other");
+    const keysUrl = `/api/v1/projects/${project.id}/api-keys`;
+
+    const created = await app.inject({
+      method: "POST",
+      url: keysUrl,
+      headers: bearer(project.apiKey),
+      payload: { name: "ci" },
+    });
+    const ci = created.json<{ id: string; name: string; apiKey: string; createdAt: string }>();
+    const listed = await app.inject({ method: "GET", url: keysUrl, headers: bearer(ci.apiKey) });
+    const foreign = await app.inject({ method: "GET", url: keysUrl, headers: bearer(other.apiKey) });
+    const unnamed = await app.inject({ method: "POST", url: keysUrl, headers: bearer(ci.apiKey), payload: {} });
+
+    expect(created.statusCode).toBe(201);
+    expect(ci).toMatchObject({ name: "ci", apiKey: expect.stringMatching(/^rk_/) });
+    expect(listed.json<{ items: unknown[] }>().items).toEqual([
+      { id: expect.stringMatching(/^key_/), name: "default", createdAt: expect.any(String) },
+      { id: ci.id, name: "ci", createdAt: ci.createdAt },
+    ]);
+    expect(listed.body).not.toContain("rk_");
+    expect(foreign.statusCode).toBe(403);
+    expect(unnamed.statusCode).toBe(400);
+
+    const revoked = await app.inject({ method: "DELETE", url: `${keysUrl}/${ci.id}`, headers: bearer(ADMIN_TOKEN) });
+    const revokedAgain = await app.inject({ method: "DELETE", url: `${keysUrl}/${ci.id}`, headers: bearer(ADMIN_TOKEN) });
+    const withRevoked = await app.inject({ method: "GET", url: keysUrl, headers: bearer(ci.apiKey) });
+    const withDefault = await app.inject({ method: "GET", url: keysUrl, headers: bearer(project.apiKey) });
+
+    expect(revoked.statusCode).toBe(204);
+    expect(revokedAgain.statusCode).toBe(404);
+    expect(revokedAgain.json()).toMatchObject({ error: { code: "API_KEY_NOT_FOUND" } });
+    expect(withRevoked.statusCode).toBe(401);
+    expect(withDefault.json<{ items: unknown[] }>().items).toHaveLength(1);
+  });
+
+  it("replaces every key of the project when the single-key rotation endpoint is used", async () => {
+    const { app } = createApp();
+    const project = await createProject(app, "rotate-all");
+    const keysUrl = `/api/v1/projects/${project.id}/api-keys`;
+    const extra = (await app.inject({
+      method: "POST",
+      url: keysUrl,
+      headers: bearer(ADMIN_TOKEN),
+      payload: { name: "extra" },
+    })).json<{ apiKey: string }>();
+
+    const rotated = (await app.inject({
+      method: "POST",
+      url: `/api/v1/projects/${project.id}/api-key`,
+      headers: bearer(ADMIN_TOKEN),
+    })).json<{ apiKey: string }>();
+
+    const statuses = await Promise.all([project.apiKey, extra.apiKey, rotated.apiKey].map(async (key) =>
+      (await app.inject({ method: "GET", url: keysUrl, headers: bearer(key) })).statusCode));
+    expect(statuses).toEqual([401, 401, 200]);
+  });
+
   it("returns the project key once and stores only its hash", async () => {
     const { app, projectApiKeyRepository } = createApp();
 
     const project = await createProject(app, "billing");
 
     expect(project.apiKey.startsWith(API_KEY_PREFIX)).toBe(true);
-    expect(projectApiKeyRepository.hashes.get(project.id)).toBe(hashApiKey(project.apiKey));
-    expect([...projectApiKeyRepository.hashes.values()]).not.toContain(project.apiKey);
+    expect(projectApiKeyRepository.keys).toEqual([
+      expect.objectContaining({ projectId: project.id, name: "default", keyHash: hashApiKey(project.apiKey) }),
+    ]);
+    expect(JSON.stringify(projectApiKeyRepository.keys)).not.toContain(project.apiKey);
 
     const found = await app.inject({
       method: "GET",

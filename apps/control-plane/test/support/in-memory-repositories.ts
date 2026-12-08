@@ -4,6 +4,7 @@ import type {
 } from "../../src/jobs/application/job-repository.js";
 import type { Job } from "../../src/jobs/domain/job.js";
 import type { ProjectApiKeyRepository } from "../../src/projects/application/project-api-key-repository.js";
+import type { ProjectApiKey } from "../../src/projects/domain/api-key.js";
 import type {
   CreateProjectRepositoryResult,
   ProjectRepository,
@@ -37,14 +38,35 @@ export class InMemoryProjectRepository implements ProjectRepository {
 }
 
 export class InMemoryProjectApiKeyRepository implements ProjectApiKeyRepository {
-  readonly hashes = new Map<string, string>();
+  readonly keys: ProjectApiKey[] = [];
 
-  async save(projectId: string, keyHash: string): Promise<void> {
-    this.hashes.set(projectId, keyHash);
+  async add(key: ProjectApiKey): Promise<void> {
+    this.keys.push(key);
+  }
+
+  async replaceAll(key: ProjectApiKey): Promise<void> {
+    const kept = this.keys.filter(({ projectId }) => projectId !== key.projectId);
+    this.keys.splice(0, this.keys.length, ...kept, key);
+  }
+
+  async listByProject(projectId: string): Promise<readonly ProjectApiKey[]> {
+    return this.keys.filter((key) => key.projectId === projectId);
+  }
+
+  async remove(projectId: string, keyId: string): Promise<boolean> {
+    const index = this.keys.findIndex((key) => key.projectId === projectId && key.id === keyId);
+
+    if (index < 0) {
+      return false;
+    }
+
+    this.keys.splice(index, 1);
+
+    return true;
   }
 
   async findProjectIdByHash(keyHash: string): Promise<string | undefined> {
-    return [...this.hashes.entries()].find(([, hash]) => hash === keyHash)?.[0];
+    return this.keys.find((key) => key.keyHash === keyHash)?.projectId;
   }
 }
 

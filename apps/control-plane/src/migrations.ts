@@ -40,6 +40,7 @@ import {
   jobEventStartRejectedMigration,
   jobEventStartRejectedValidationMigration,
 } from "./jobs/infrastructure/job-event-start-rejected-migration.js";
+import { projectApiKeysMultipleMigration } from "./projects/infrastructure/project-api-keys-multiple-migration.js";
 import type { Migration } from "./shared/database/types.js";
 
 export const controlPlaneMigrations: readonly Migration[] = [
@@ -81,4 +82,5 @@ export const controlPlaneMigrations: readonly Migration[] = [
   jobEventExecutionRedeliveredValidationMigration,
   jobEventStartRejectedMigration,
   jobEventStartRejectedValidationMigration,
+  projectApiKeysMultipleMigration,
 ];

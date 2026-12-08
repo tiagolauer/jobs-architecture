@@ -7,7 +7,7 @@ import { PostgresJobRepository } from "../src/jobs/infrastructure/postgres-job-r
 import { controlPlaneMigrations } from "../src/migrations.js";
 import { PostgresPlatformStateReader } from "../src/observability/infrastructure/postgres-platform-state-reader.js";
 import { createProjectApiKeyLookup } from "../src/projects/application/find-project-by-api-key.js";
-import { generateApiKey } from "../src/projects/domain/api-key.js";
+import { createProjectApiKey, generateApiKey } from "../src/projects/domain/api-key.js";
 import { createProject, type Project } from "../src/projects/domain/project.js";
 import { PostgresProjectApiKeyRepository } from "../src/projects/infrastructure/postgres-project-api-key-repository.js";
 import { PostgresProjectRepository } from "../src/projects/infrastructure/postgres-project-repository.js";
@@ -163,23 +163,31 @@ describeDocker("operations against PostgreSQL", () => {
     expect(limited.map(({ id }) => id)).toEqual([online]);
   }, TEST_TIMEOUT);
 
-  it("stores one hashed key per project and replaces it on rotation", async () => {
+  it("stores several hashed keys per project, revokes one and replaces all on rotation", async () => {
     const project = await createStoredProject("api-keys");
-    const first = generateApiKey();
-    const second = generateApiKey();
+    const [first, second, third] = [generateApiKey(), generateApiKey(), generateApiKey()];
+    const firstKey = createProjectApiKey(project.id, "default", first.hash, NOW);
+    const secondKey = createProjectApiKey(project.id, "ci", second.hash, new Date(NOW.getTime() + 1_000));
 
-    await projectApiKeyRepository.save(project.id, first.hash, NOW.toISOString());
+    await projectApiKeyRepository.add(firstKey);
+    await projectApiKeyRepository.add(secondKey);
     await expect(projectApiKeyRepository.findProjectIdByHash(first.hash)).resolves.toBe(project.id);
-
-    await projectApiKeyRepository.save(project.id, second.hash, NOW.toISOString());
-    await expect(projectApiKeyRepository.findProjectIdByHash(first.hash)).resolves.toBeUndefined();
     await expect(projectApiKeyRepository.findProjectIdByHash(second.hash)).resolves.toBe(project.id);
+    await expect(projectApiKeyRepository.listByProject(project.id)).resolves.toEqual([firstKey, secondKey]);
+
+    await expect(projectApiKeyRepository.remove(project.id, firstKey.id)).resolves.toBe(true);
+    await expect(projectApiKeyRepository.remove(project.id, firstKey.id)).resolves.toBe(false);
+    await expect(projectApiKeyRepository.findProjectIdByHash(first.hash)).resolves.toBeUndefined();
+
+    await projectApiKeyRepository.replaceAll(createProjectApiKey(project.id, "default", third.hash, NOW));
+    await expect(projectApiKeyRepository.findProjectIdByHash(second.hash)).resolves.toBeUndefined();
+    await expect(projectApiKeyRepository.findProjectIdByHash(third.hash)).resolves.toBe(project.id);
 
     const { rows } = await database!.query<{ key_hash: string }>(
       "SELECT key_hash FROM projects_api_keys WHERE project_id = $1",
       [project.id],
     );
-    expect(rows).toEqual([{ key_hash: second.hash }]);
+    expect(rows).toEqual([{ key_hash: third.hash }]);
   }, TEST_TIMEOUT);
 
   it("authenticates project keys end to end and isolates projects", async () => {
