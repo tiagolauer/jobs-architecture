@@ -1,0 +1,8 @@
+.git
+.github
+.worktrees
+.pnpm-store
+**/node_modules
+**/dist
+docs
+tests

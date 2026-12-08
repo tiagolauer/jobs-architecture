@@ -22,3 +22,21 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
+  control-plane:
+    profiles: ["app"]
+    build:
+      context: ../..
+      dockerfile: infra/docker/control-plane.Dockerfile
+    environment:
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/control_plane
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672
+      ADMIN_TOKEN: ${ADMIN_TOKEN:?Set ADMIN_TOKEN to a secret with at least 32 characters}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      RETENTION_DAYS: ${RETENTION_DAYS:-7}
+    ports:
+      - "3000:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy

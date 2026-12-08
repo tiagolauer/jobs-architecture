@@ -2,6 +2,9 @@
   "name": "@jobs-architecture/protocol",
   "private": true,
   "type": "module",
+  "files": [
+    "dist"
+  ],
   "exports": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "scripts": {
