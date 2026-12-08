@@ -20,7 +20,7 @@ This document records the reliability guarantees implemented through Milestone 4
 | Concurrency limit | Yes. At most `concurrency` Jobs of a queue are `queued`, `running` or `cancelling` at once; the rest wait as `pending` and are released in submission order. |
 | Pause and resume | Yes. A paused queue accepts submissions and dispatches nothing new; resume drains the backlog through the scheduler. |
 | Execution timeout | Cooperative. The worker aborts the handler's signal at the deadline and reports `TIMED_OUT`; lease expiry covers a worker that cannot run its timer. |
-| Cancellation | Immediate before dispatch. Cooperative for a running Job. Not available while a Job is `queued`. |
+| Cancellation | Immediate for `pending`, `scheduled` and `queued` Jobs. Cooperative for a running Job. Not available while a Job is `retrying`. |
 | Lease | Yes. A running Execution has a renewable lease, 30 seconds by default. |
 | Heartbeat | Yes. Ready and draining workers report active Executions every 10 seconds by default; worker status becomes offline after 30 seconds without a heartbeat. |
 | Fencing tokens | Yes. Attempts expose monotonically increasing tokens within a Job. Enforcement in external systems is optional. |
@@ -93,7 +93,11 @@ If RabbitMQ is temporarily unavailable after the handler finishes, the running w
 
 ### Dispatched but never started
 
-A slot is held from dispatch. If no worker consumes the queue, or a worker dead-letters the request because it cannot parse it, the Execution stays `DISPATCHED`. No lease exists yet, so the reaper does not recover it, the Job cannot be cancelled while it is `queued`, and its slot stays taken. With a concurrency of one this stops the queue. Recovery today is operational: start a worker for the queue, or republish the request from `runner.dead-letter` after fixing its cause.
+A slot is held from dispatch. If no worker consumes the queue, or a worker dead-letters the request because it cannot parse it, the Execution stays `DISPATCHED`. No lease exists yet, so the reaper does not recover it and its slot stays taken. With a concurrency of one this stops the queue. Nothing detects this automatically. Recovery is an operator action: cancel the Job, which closes the Execution and frees the slot, start a worker for the queue, or republish the request from `runner.dead-letter` after fixing its cause.
+
+### Cancelled request still in the broker
+
+Cancelling a `queued` Job does not remove its request from RabbitMQ. A worker that receives it later reports `execution.started` and begins the handler. The control plane keeps the Execution `CANCELLED` and replies with a cancel request for that worker, so a cooperative handler is aborted shortly after it starts. Side effects performed before the abort are not undone, and a handler that ignores the signal completes; its report is stored as a terminal conflict.
 
 ### Dead-letter copy -> acknowledgement
 

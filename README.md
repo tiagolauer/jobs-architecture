@@ -126,7 +126,7 @@ All `/api` routes require `Authorization: Bearer <token>`. The admin token can c
 | `POST /api/v1/projects/:projectId/jobs` | Submit a job. Accepts `scheduledAt`, `options.maxAttempts`, `options.timeoutMs` and an `Idempotency-Key` header. |
 | `GET /api/v1/projects/:projectId/jobs` | List jobs, newest first. Filters: `status`, `queue`. Pagination: `limit` (1 to 200, default 50) and `cursor`. |
 | `GET /api/v1/projects/:projectId/jobs/:jobId` | Get a job. |
-| `POST /api/v1/projects/:projectId/jobs/:jobId/cancel` | Cancel a pending or scheduled job, or request cancellation of a running one. |
+| `POST /api/v1/projects/:projectId/jobs/:jobId/cancel` | Cancel a pending, scheduled or queued job, or request cancellation of a running one. |
 | `GET /api/v1/projects/:projectId/jobs/:jobId/executions` | List the attempts of a job. |
 | `GET /api/v1/projects/:projectId/executions/:executionId` | Get one attempt. |
 | `GET /api/v1/projects/:projectId/workers` | List workers. Filter: `status` (`online`, `offline`). |
@@ -170,6 +170,6 @@ Integration, end-to-end and failure suites start PostgreSQL and RabbitMQ through
 ## Known limits
 
 - Workers authenticate only with their RabbitMQ credentials. Isolation between projects on the worker side depends on broker permissions.
-- A `queued` job cannot be cancelled until a worker starts it, and an execution that no worker ever starts holds its concurrency slot.
+- An execution that no worker ever starts holds its concurrency slot until the job is cancelled; nothing times it out. A `retrying` job cannot be cancelled.
 - Queue settings cannot be changed through the API after creation.
 - Cancellation and timeouts are cooperative: a handler that ignores its `AbortSignal` keeps running.

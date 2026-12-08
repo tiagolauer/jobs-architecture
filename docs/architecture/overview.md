@@ -44,10 +44,10 @@ A Job is dispatched immediately when its queue is active, below its concurrency 
 
 ```text
 scheduled --> pending --> queued --> running --> succeeded
-    |            |                     |  |
-    |            |                     |  +--> retrying --> queued (next attempt)
-    |            |                     |  +--> dead
-    +------------+--> cancelled <--- cancelling <--+
+    |            |           |         |  |
+    |            |           |         |  +--> retrying --> queued (next attempt)
+    |            |           |         |  +--> dead
+    +------------+-----------+--> cancelled <--- cancelling <--+
 ```
 
 `queued`, `running` and `cancelling` Jobs hold one slot of their queue's concurrency. An Execution ends as `succeeded`, `failed`, `timed_out`, `abandoned` or `cancelled`.
