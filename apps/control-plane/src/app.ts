@@ -1,11 +1,14 @@
-import Fastify from "fastify";
+import Fastify, { type FastifyServerOptions } from "fastify";
+import { registerAuthHook, type AuthConfig } from "./auth/http/auth-hook.js";
 import type { JobRepository } from "./jobs/application/job-repository.js";
 import type { ExecutionCoordinator } from "./executions/application/execution-coordinator.js";
 import type { ExecutionRepository } from "./executions/application/execution-repository.js";
 import { registerExecutionRoutes } from "./executions/http/execution-routes.js";
 import { registerJobRoutes } from "./jobs/http/job-routes.js";
 import { createProjectLookup } from "./projects/application/project-lookup.js";
+import type { ProjectApiKeyRepository } from "./projects/application/project-api-key-repository.js";
 import type { ProjectRepository } from "./projects/application/project-repository.js";
+import { registerObservabilityRoutes, type ObservabilityConfig } from "./observability/http/observability-routes.js";
 import { registerProjectRoutes } from "./projects/http/project-routes.js";
 import type { QueueRepository } from "./queues/application/queue-repository.js";
 import { createQueueLookup } from "./queues/application/queue-lookup.js";
@@ -27,6 +30,10 @@ type BuildAppDependencies = Readonly<{
   outboxService?: OutboxService;
   workerRepository?: WorkerRepository;
   messageBus?: MessageBus;
+  projectApiKeyRepository?: ProjectApiKeyRepository;
+  auth?: AuthConfig;
+  observability?: ObservabilityConfig;
+  logger?: FastifyServerOptions["logger"];
 }>;
 
 export const buildApp = ({
@@ -39,8 +46,13 @@ export const buildApp = ({
   outboxService,
   workerRepository,
   messageBus,
+  projectApiKeyRepository,
+  auth,
+  observability = {},
+  logger = false,
 }: BuildAppDependencies) => {
   const app = Fastify({
+    logger,
     ajv: {
       customOptions: {
         coerceTypes: false,
@@ -50,14 +62,21 @@ export const buildApp = ({
   });
 
   registerErrorHandler(app);
-  app.get("/health/live", async () => ({ status: "ok" }));
-  registerProjectRoutes(app, projectRepository);
+
+  if (auth) {
+    registerAuthHook(app, auth);
+  }
+
+  app.get("/health/live", { logLevel: "warn" }, async () => ({ status: "ok" }));
+  registerObservabilityRoutes(app, observability);
+  registerProjectRoutes(app, { projectRepository, projectApiKeyRepository });
   const projectLookup = createProjectLookup(projectRepository);
   const queueLookup = createQueueLookup(queueRepository);
   registerQueueRoutes(app, { projectLookup, queueRepository });
   registerJobRoutes(app, {
     projectLookup,
     queueLookup,
+    listQueues: (projectId) => queueRepository.listByProject(projectId),
     jobRepository,
     executionRepository,
     outboxRepository,

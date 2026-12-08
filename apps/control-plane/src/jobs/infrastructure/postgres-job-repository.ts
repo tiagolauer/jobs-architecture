@@ -5,6 +5,7 @@ import { SLOT_HOLDING_JOB_STATUSES, type JobStatus } from "../domain/job-status.
 import type {
   CreateIdempotentlyResult,
   IdempotencyRecord,
+  JobListFilter,
   JobRepository,
   PendingQueueCandidate,
 } from "../application/job-repository.js";
@@ -172,6 +173,22 @@ export class PostgresJobRepository implements JobRepository {
     );
 
     return rows[0] ? toJob(rows[0]) : undefined;
+  }
+
+  async list({ projectId, status, queueId, after, limit }: JobListFilter): Promise<readonly Job[]> {
+    const { rows } = await this.database.query<JobRow>(
+      `SELECT id, project_id, queue_id, type, payload, options, status, scheduled_at, next_attempt_at, created_at
+      FROM ${JOBS_TABLE}
+      WHERE project_id = $1
+        AND ($2::text IS NULL OR status = $2)
+        AND ($3::text IS NULL OR queue_id = $3)
+        AND ($4::timestamptz IS NULL OR (created_at, id) < ($4::timestamptz, $5))
+      ORDER BY created_at DESC, id DESC
+      LIMIT $6`,
+      [projectId, status ?? null, queueId ?? null, after?.createdAt ?? null, after?.id ?? null, limit],
+    );
+
+    return rows.map(toJob);
   }
 
   async countSlotHoldingByQueue(queueId: string, database: DatabaseSession): Promise<number> {

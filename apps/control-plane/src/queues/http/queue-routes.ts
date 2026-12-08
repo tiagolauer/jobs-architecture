@@ -5,6 +5,7 @@ import { isResourceId } from "../../shared/ids/id.js";
 import { sendError } from "../../shared/http/error-handler.js";
 import { createQueue } from "../application/create-queue.js";
 import { getQueue } from "../application/get-queue.js";
+import { listQueues } from "../application/list-queues.js";
 import { pauseQueue } from "../application/pause-queue.js";
 import { resumeQueue } from "../application/resume-queue.js";
 import type { QueueRepository } from "../application/queue-repository.js";
@@ -79,6 +80,20 @@ export const registerQueueRoutes = (
       return reply.code(201).send(result.queue);
     },
   );
+
+  app.get<{ Params: QueueParams }>("/api/v1/projects/:projectId/queues", async (request, reply) => {
+    if (!isResourceId(request.params.projectId, "prj")) {
+      return sendError(request, reply, 404, "PROJECT_NOT_FOUND");
+    }
+
+    const result = await listQueues({ projectLookup, queueRepository, projectId: request.params.projectId });
+
+    if (!result.ok) {
+      return sendError(request, reply, 404, result.error);
+    }
+
+    return { items: result.queues };
+  });
 
   app.get<{ Params: QueueParams }>("/api/v1/projects/:projectId/queues/:queueId", async (request, reply) => {
     if (!isResourceId(request.params.projectId, "prj")) {

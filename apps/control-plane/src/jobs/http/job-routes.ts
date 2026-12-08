@@ -10,6 +10,11 @@ import type { OutboxRepository } from "../../shared/outbox/application/outbox-re
 import type { OutboxService } from "../../shared/outbox/application/outbox-service.js";
 import { cancelJob } from "../application/cancel-job.js";
 import { getJob } from "../application/get-job.js";
+import { listJobs } from "../application/list-jobs.js";
+import { JOB_STATUSES, type JobStatus } from "../domain/job-status.js";
+import { pageSizeQuerySchema, parsePageSize } from "../../shared/http/pagination.js";
+import type { Queue } from "../../queues/domain/queue.js";
+import { decodeJobCursor, encodeJobCursor } from "./job-cursor.js";
 import type { JobRepository } from "../application/job-repository.js";
 import { submitJob } from "../application/submit-job.js";
 import type { JobOptions, JsonValue } from "../domain/job.js";
@@ -27,9 +32,17 @@ type CreateJobBody = Readonly<{
   scheduledAt?: string | null;
 }>;
 
+type ListJobsQuery = Readonly<{
+  status?: JobStatus;
+  queue?: string;
+  limit?: string;
+  cursor?: string;
+}>;
+
 type RegisterJobRoutesDependencies = Readonly<{
   projectLookup: ProjectLookup;
   queueLookup: QueueLookup;
+  listQueues: (projectId: string) => Promise<readonly Queue[]>;
   jobRepository: JobRepository;
   executionCoordinator: ExecutionCoordinator;
   executionRepository?: ExecutionRepository;
@@ -56,6 +69,17 @@ const jobBodySchema = {
         timeoutMs: { type: "integer", minimum: 1, maximum: MAX_EXECUTION_TIMEOUT_MS },
       },
     },
+  },
+};
+
+const listJobsQuerySchema = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    status: { type: "string", enum: JOB_STATUSES },
+    queue: { type: "string", minLength: 1 },
+    limit: pageSizeQuerySchema,
+    cursor: { type: "string", minLength: 1 },
   },
 };
 
@@ -93,6 +117,7 @@ export const registerJobRoutes = (
   {
     projectLookup,
     queueLookup,
+    listQueues: listProjectQueues,
     jobRepository,
     executionCoordinator,
     executionRepository,
@@ -100,6 +125,43 @@ export const registerJobRoutes = (
     outboxService,
   }: RegisterJobRoutesDependencies,
 ): void => {
+  app.get<{ Params: JobParams; Querystring: ListJobsQuery }>(
+    "/api/v1/projects/:projectId/jobs",
+    { schema: { querystring: listJobsQuerySchema } },
+    async (request, reply) => {
+      if (!isResourceId(request.params.projectId, "prj")) {
+        return sendError(request, reply, 404, "PROJECT_NOT_FOUND");
+      }
+
+      const pageSize = parsePageSize(request.query.limit);
+      const cursor = request.query.cursor === undefined ? undefined : decodeJobCursor(request.query.cursor);
+
+      if (!pageSize.ok || (cursor && !cursor.ok)) {
+        return sendError(request, reply, 400, "VALIDATION_ERROR");
+      }
+
+      const result = await listJobs({
+        projectLookup,
+        listQueues: listProjectQueues,
+        jobRepository,
+        projectId: request.params.projectId,
+        status: request.query.status,
+        queueName: request.query.queue,
+        after: cursor?.cursor,
+        limit: pageSize.limit,
+      });
+
+      if (!result.ok) {
+        return sendError(request, reply, 404, result.error);
+      }
+
+      return {
+        items: result.jobs.map(({ job, queueName }) => toResponse(job, queueName)),
+        nextCursor: result.nextCursor ? encodeJobCursor(result.nextCursor) : null,
+      };
+    },
+  );
+
   app.post<{ Params: JobParams; Body: CreateJobBody }>(
     "/api/v1/projects/:projectId/jobs",
     { schema: { body: jobBodySchema } },

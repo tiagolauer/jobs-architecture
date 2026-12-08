@@ -4,7 +4,13 @@ export type Environment = Readonly<{
   port: number;
   retentionDays: number;
   shutdownTimeoutMs: number;
+  adminToken: string;
+  logLevel: LogLevel;
 }>;
+
+export const LOG_LEVELS = ["fatal", "error", "warn", "info", "debug", "trace", "silent"] as const;
+
+export type LogLevel = (typeof LOG_LEVELS)[number];
 
 export type LoadEnvironmentResult =
   | Readonly<{ ok: true; environment: Environment }>
@@ -27,6 +33,8 @@ const SHUTDOWN_TIMEOUT_MS_RULE: IntegerRule = {
   minimum: 1_000,
   maximum: 600_000,
 };
+const DEFAULT_LOG_LEVEL: LogLevel = "info";
+const MINIMUM_ADMIN_TOKEN_LENGTH = 32;
 const INTEGER_PATTERN = /^\d+$/;
 
 const readRequired = (source: EnvironmentSource, name: string, errors: string[]): string => {
@@ -57,6 +65,34 @@ const readInteger = (source: EnvironmentSource, rule: IntegerRule, errors: strin
   return value;
 };
 
+const readAdminToken = (source: EnvironmentSource, errors: string[]): string => {
+  const token = source.ADMIN_TOKEN?.trim() ?? "";
+
+  if (token.length < MINIMUM_ADMIN_TOKEN_LENGTH) {
+    errors.push(`ADMIN_TOKEN is required and must have at least ${MINIMUM_ADMIN_TOKEN_LENGTH} characters`);
+  }
+
+  return token;
+};
+
+const isLogLevel = (value: string): value is LogLevel => LOG_LEVELS.some((level) => level === value);
+
+const readLogLevel = (source: EnvironmentSource, errors: string[]): LogLevel => {
+  const raw = source.LOG_LEVEL?.trim();
+
+  if (raw === undefined || raw.length === 0) {
+    return DEFAULT_LOG_LEVEL;
+  }
+
+  if (!isLogLevel(raw)) {
+    errors.push(`LOG_LEVEL must be one of ${LOG_LEVELS.join(", ")}`);
+
+    return DEFAULT_LOG_LEVEL;
+  }
+
+  return raw;
+};
+
 export const loadEnvironment = (source: EnvironmentSource): LoadEnvironmentResult => {
   const errors: string[] = [];
   const environment: Environment = {
@@ -65,6 +101,8 @@ export const loadEnvironment = (source: EnvironmentSource): LoadEnvironmentResul
     port: readInteger(source, PORT_RULE, errors),
     retentionDays: readInteger(source, RETENTION_DAYS_RULE, errors),
     shutdownTimeoutMs: readInteger(source, SHUTDOWN_TIMEOUT_MS_RULE, errors),
+    adminToken: readAdminToken(source, errors),
+    logLevel: readLogLevel(source, errors),
   };
 
   return errors.length > 0 ? { ok: false, errors } : { ok: true, environment };

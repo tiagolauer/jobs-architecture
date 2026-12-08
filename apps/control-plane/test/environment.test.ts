@@ -4,6 +4,7 @@ import { loadEnvironment } from "../src/shared/config/environment.js";
 const required = {
   DATABASE_URL: "postgres://postgres:postgres@localhost:5432/control_plane",
   RABBITMQ_URL: "amqp://guest:guest@localhost:5672",
+  ADMIN_TOKEN: "test-admin-token-0123456789abcdef0123",
 } as const;
 
 describe("loadEnvironment", () => {
@@ -16,17 +17,34 @@ describe("loadEnvironment", () => {
         port: 3000,
         retentionDays: 7,
         shutdownTimeoutMs: 30_000,
+        adminToken: required.ADMIN_TOKEN,
+        logLevel: "info",
       },
     });
   });
 
   it("reads explicit overrides", () => {
-    expect(loadEnvironment({ ...required, PORT: "8080", RETENTION_DAYS: "0", SHUTDOWN_TIMEOUT_MS: "5000" }))
-      .toMatchObject({ ok: true, environment: { port: 8080, retentionDays: 0, shutdownTimeoutMs: 5_000 } });
+    expect(loadEnvironment({
+      ...required,
+      PORT: "8080",
+      RETENTION_DAYS: "0",
+      SHUTDOWN_TIMEOUT_MS: "5000",
+      LOG_LEVEL: "debug",
+    })).toMatchObject({
+      ok: true,
+      environment: { port: 8080, retentionDays: 0, shutdownTimeoutMs: 5_000, logLevel: "debug" },
+    });
   });
 
   it("reports every invalid variable at once", () => {
-    expect(loadEnvironment({ RABBITMQ_URL: " ", PORT: "70000", RETENTION_DAYS: "seven", SHUTDOWN_TIMEOUT_MS: "1.5" }))
+    expect(loadEnvironment({
+      RABBITMQ_URL: " ",
+      PORT: "70000",
+      RETENTION_DAYS: "seven",
+      SHUTDOWN_TIMEOUT_MS: "1.5",
+      ADMIN_TOKEN: "too-short",
+      LOG_LEVEL: "verbose",
+    }))
       .toEqual({
         ok: false,
         errors: [
@@ -35,6 +53,8 @@ describe("loadEnvironment", () => {
           "PORT must be an integer between 1 and 65535",
           "RETENTION_DAYS must be an integer between 0 and 3650",
           "SHUTDOWN_TIMEOUT_MS must be an integer between 1000 and 600000",
+          "ADMIN_TOKEN is required and must have at least 32 characters",
+          "LOG_LEVEL must be one of fatal, error, warn, info, debug, trace, silent",
         ],
       });
   });

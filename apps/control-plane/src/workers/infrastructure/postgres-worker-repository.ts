@@ -1,6 +1,6 @@
 import type { Database, DatabaseSession } from "../../shared/database/types.js";
 import type { Worker } from "../domain/worker.js";
-import type { WorkerRepository } from "../application/worker-repository.js";
+import type { WorkerListFilter, WorkerRepository } from "../application/worker-repository.js";
 import { WORKERS_TABLE } from "./workers-migration.js";
 
 type WorkerRow = Readonly<{
@@ -60,6 +60,21 @@ export class PostgresWorkerRepository implements WorkerRepository {
     );
 
     return rows[0] ? toWorker(rows[0]) : undefined;
+  }
+
+  async list({ projectId, heartbeatSince, heartbeatBefore, limit }: WorkerListFilter): Promise<readonly Worker[]> {
+    const { rows } = await this.database.query<WorkerRow>(
+      `SELECT id, project_id, name, queues, capabilities, runtime_version, registered_at, last_heartbeat
+      FROM ${WORKERS_TABLE}
+      WHERE project_id = $1
+        AND ($2::timestamptz IS NULL OR last_heartbeat > $2)
+        AND ($3::timestamptz IS NULL OR last_heartbeat IS NULL OR last_heartbeat <= $3)
+      ORDER BY COALESCE(last_heartbeat, registered_at) DESC, id
+      LIMIT $4`,
+      [projectId, heartbeatSince ?? null, heartbeatBefore ?? null, limit],
+    );
+
+    return rows.map(toWorker);
   }
 
   async saveLastHeartbeat(

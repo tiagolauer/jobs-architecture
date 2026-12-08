@@ -1,0 +1,89 @@
+import { collectDefaultMetrics, Gauge, Histogram, Registry } from "prom-client";
+import type { PlatformStateReader } from "../application/platform-state.js";
+
+export type HttpRequestObservation = Readonly<{
+  method: string;
+  route: string;
+  statusCode: number;
+  durationSeconds: number;
+}>;
+
+export type RenderedMetrics = Readonly<{
+  contentType: string;
+  body: string;
+}>;
+
+export type PrometheusMetricsInput = Readonly<{
+  stateReader: PlatformStateReader;
+  clock?: () => Date;
+  collectProcessMetrics?: boolean;
+}>;
+
+const HTTP_DURATION_BUCKETS_SECONDS = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5];
+
+export class PrometheusMetrics {
+  private readonly registry = new Registry();
+  private readonly clock: () => Date;
+  private readonly stateReader: PlatformStateReader;
+  private readonly jobs: Gauge<"project_id" | "queue" | "status">;
+  private readonly outboxPendingEvents: Gauge;
+  private readonly outboxOldestPendingAge: Gauge;
+  private readonly workersOnline: Gauge;
+  private readonly httpRequestDuration: Histogram<"method" | "route" | "status_code">;
+
+  constructor({ stateReader, clock = () => new Date(), collectProcessMetrics = true }: PrometheusMetricsInput) {
+    this.stateReader = stateReader;
+    this.clock = clock;
+    this.jobs = new Gauge({
+      name: "runner_jobs",
+      help: "Unfinished jobs by project, queue and status",
+      labelNames: ["project_id", "queue", "status"],
+      registers: [this.registry],
+    });
+    this.outboxPendingEvents = new Gauge({
+      name: "runner_outbox_pending_events",
+      help: "Outbox events not yet confirmed by the broker",
+      registers: [this.registry],
+    });
+    this.outboxOldestPendingAge = new Gauge({
+      name: "runner_outbox_oldest_pending_age_seconds",
+      help: "Age of the oldest unpublished outbox event",
+      registers: [this.registry],
+    });
+    this.workersOnline = new Gauge({
+      name: "runner_workers_online",
+      help: "Workers with a heartbeat inside the liveness window",
+      registers: [this.registry],
+    });
+    this.httpRequestDuration = new Histogram({
+      name: "runner_http_request_duration_seconds",
+      help: "HTTP request duration by method, route and status code",
+      labelNames: ["method", "route", "status_code"],
+      buckets: HTTP_DURATION_BUCKETS_SECONDS,
+      registers: [this.registry],
+    });
+
+    if (collectProcessMetrics) {
+      collectDefaultMetrics({ register: this.registry });
+    }
+  }
+
+  observeHttpRequest({ method, route, statusCode, durationSeconds }: HttpRequestObservation): void {
+    this.httpRequestDuration.observe({ method, route, status_code: String(statusCode) }, durationSeconds);
+  }
+
+  async render(): Promise<RenderedMetrics> {
+    const state = await this.stateReader.read(this.clock());
+    this.jobs.reset();
+
+    for (const entry of state.jobBacklog) {
+      this.jobs.set({ project_id: entry.projectId, queue: entry.queueName, status: entry.status }, entry.count);
+    }
+
+    this.outboxPendingEvents.set(state.outboxPendingEvents);
+    this.outboxOldestPendingAge.set(state.outboxOldestPendingAgeSeconds);
+    this.workersOnline.set(state.workersOnline);
+
+    return { contentType: this.registry.contentType, body: await this.registry.metrics() };
+  }
+}

@@ -11,4 +11,5 @@ export type CreateProjectRepositoryResult = Readonly<{ ok: true }> | ProjectSlug
 export interface ProjectRepository {
   create(project: Project): Promise<CreateProjectRepositoryResult>;
   findById(id: string, database?: DatabaseSession): Promise<Project | undefined>;
+  list(limit: number): Promise<readonly Project[]>;
 }

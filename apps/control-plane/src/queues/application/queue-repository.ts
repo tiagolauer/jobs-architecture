@@ -26,4 +26,5 @@ export interface QueueRepository {
     options?: QueueReadOptions,
   ): Promise<Queue | undefined>;
   setStatus(queueId: string, projectId: string, status: QueueStatus): Promise<Queue | undefined>;
+  listByProject(projectId: string): Promise<readonly Queue[]>;
 }

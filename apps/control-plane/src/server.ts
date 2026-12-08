@@ -3,6 +3,10 @@ import { createDatabase } from "./shared/database/factory.js";
 import { migrate } from "./shared/database/migrate.js";
 import { controlPlaneMigrations } from "./migrations.js";
 import { loadEnvironment } from "./shared/config/environment.js";
+import { PostgresPlatformStateReader } from "./observability/infrastructure/postgres-platform-state-reader.js";
+import { PrometheusMetrics } from "./observability/infrastructure/prometheus-metrics.js";
+import { createProjectApiKeyLookup } from "./projects/application/find-project-by-api-key.js";
+import { PostgresProjectApiKeyRepository } from "./projects/infrastructure/postgres-project-api-key-repository.js";
 import { deleteProcessedInboxMessagesBefore } from "./shared/inbox/inbox-retention.js";
 import { installGracefulShutdown } from "./shared/lifecycle/graceful-shutdown.js";
 import { RetentionSweeper } from "./shared/retention/application/retention-sweeper.js";
@@ -62,6 +66,7 @@ const outboxRepository = new PostgresOutboxRepository(database);
 const outboxService = new PostgresOutboxService(database);
 const projectRepository = new PostgresProjectRepository(database);
 const workerRepository = new PostgresWorkerRepository(database);
+const projectApiKeyRepository = new PostgresProjectApiKeyRepository(database);
 const projectLookup = createProjectLookup(projectRepository);
 const messageBus = await RabbitMqMessageBus.connect({ url: environment.rabbitMqUrl });
 const outboxPublisher = new OutboxPublisher(outboxRepository, messageBus);
@@ -236,6 +241,31 @@ const app = buildApp({
   outboxService,
   workerRepository,
   messageBus,
+  projectApiKeyRepository,
+  auth: {
+    adminToken: environment.adminToken,
+    findProjectIdByApiKey: createProjectApiKeyLookup(projectApiKeyRepository),
+  },
+  observability: {
+    metrics: new PrometheusMetrics({ stateReader: new PostgresPlatformStateReader(database) }),
+    readinessChecks: [
+      {
+        name: "postgres",
+        check: async () => {
+          await database.query("SELECT 1");
+        },
+      },
+      {
+        name: "rabbitmq",
+        check: async () => {
+          if (!messageBus.isConnected()) {
+            throw new Error("RabbitMQ connection is not established");
+          }
+        },
+      },
+    ],
+  },
+  logger: { level: environment.logLevel },
   executionCoordinator: createExecutionCoordinator({
     queueRepository,
     jobRepository,
@@ -260,6 +290,10 @@ app.addHook("onClose", async () => {
   await unsubscribeWorkerRegistrations();
   await messageBus.close();
   await database.end();
+});
+
+process.on("warning", (warning) => {
+  app.log.warn({ err: warning }, "Background task reported a warning");
 });
 
 installGracefulShutdown({

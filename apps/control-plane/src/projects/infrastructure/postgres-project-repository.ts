@@ -41,4 +41,13 @@ export class PostgresProjectRepository implements ProjectRepository {
 
     return rows[0];
   }
+
+  async list(limit: number): Promise<readonly Project[]> {
+    const { rows } = await this.database.query<ProjectRow>(
+      `SELECT id, slug FROM ${PROJECTS_TABLE} ORDER BY slug LIMIT $1`,
+      [limit],
+    );
+
+    return rows;
+  }
 }

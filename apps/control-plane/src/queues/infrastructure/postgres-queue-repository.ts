@@ -109,6 +109,18 @@ export class PostgresQueueRepository implements QueueRepository {
     return rows[0] ? toQueue(rows[0]) : undefined;
   }
 
+  async listByProject(projectId: string): Promise<readonly Queue[]> {
+    const { rows } = await this.database.query<QueueRow>(
+      `SELECT id, project_id, name, concurrency, max_attempts, timeout_ms, retry_strategy, retry_base_delay_ms, status, enabled, created_at
+      FROM ${QUEUES_TABLE}
+      WHERE project_id = $1
+      ORDER BY name`,
+      [projectId],
+    );
+
+    return rows.map(toQueue);
+  }
+
   async setStatus(queueId: string, projectId: string, status: QueueStatusValue): Promise<Queue | undefined> {
     const { rows } = await this.database.query<QueueRow>(
       `UPDATE ${QUEUES_TABLE}

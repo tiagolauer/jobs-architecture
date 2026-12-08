@@ -12,6 +12,9 @@ export type PublicErrorCode =
   | "QUEUE_NAME_ALREADY_EXISTS"
   | "IDEMPOTENCY_KEY_CONFLICT"
   | "VALIDATION_ERROR"
+  | "UNAUTHORIZED"
+  | "FORBIDDEN"
+  | "NOT_READY"
   | "NOT_FOUND"
   | "INTERNAL_SERVER_ERROR";
 
@@ -27,6 +30,9 @@ const messages: Readonly<Record<PublicErrorCode, string>> = {
   QUEUE_NAME_ALREADY_EXISTS: "Queue name already exists",
   IDEMPOTENCY_KEY_CONFLICT: "Idempotency key conflicts with a different request",
   VALIDATION_ERROR: "Request validation failed",
+  UNAUTHORIZED: "Missing or invalid credentials",
+  FORBIDDEN: "Credentials do not grant access to this resource",
+  NOT_READY: "Service dependencies are not ready",
   NOT_FOUND: "Route not found",
   INTERNAL_SERVER_ERROR: "Internal server error",
 };
