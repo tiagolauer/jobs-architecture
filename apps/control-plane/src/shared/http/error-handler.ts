@@ -44,10 +44,33 @@ export const sendError = (
   code: PublicErrorCode,
 ) => reply.code(statusCode).send({ error: { code, message: messages[code], requestId: request.id } });
 
+const CLIENT_ERROR_MINIMUM = 400;
+const SERVER_ERROR_MINIMUM = 500;
+
+const clientErrorStatusCode = (error: unknown): number | undefined => {
+  if (typeof error !== "object" || error === null) {
+    return undefined;
+  }
+
+  if ("validation" in error) {
+    return CLIENT_ERROR_MINIMUM;
+  }
+
+  if (!("statusCode" in error) || typeof error.statusCode !== "number") {
+    return undefined;
+  }
+
+  return error.statusCode >= CLIENT_ERROR_MINIMUM && error.statusCode < SERVER_ERROR_MINIMUM
+    ? error.statusCode
+    : undefined;
+};
+
 export const registerErrorHandler = (app: FastifyInstance): void => {
   app.setErrorHandler((error, request, reply) => {
-    if (typeof error === "object" && error !== null && "validation" in error) {
-      return sendError(request, reply, 400, "VALIDATION_ERROR");
+    const statusCode = clientErrorStatusCode(error);
+
+    if (statusCode !== undefined) {
+      return sendError(request, reply, statusCode, "VALIDATION_ERROR");
     }
 
     request.log.error(error);
