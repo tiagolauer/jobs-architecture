@@ -280,6 +280,7 @@ describeDocker("inbox message deduplication", () => {
         message,
         database: transaction,
         now: () => new Date("2026-08-20T12:00:00.000Z"),
+        random: () => 0,
       }),
     });
 
@@ -429,6 +430,7 @@ describeDocker("inbox message deduplication", () => {
             message: success,
             database: transaction,
             now: () => new Date(processedAt),
+            random: () => 0,
           }),
         }),
         processInboxMessage({
@@ -443,6 +445,7 @@ describeDocker("inbox message deduplication", () => {
             message: failure,
             database: transaction,
             now: () => new Date(processedAt),
+            random: () => 0,
           }),
         }),
       ]);

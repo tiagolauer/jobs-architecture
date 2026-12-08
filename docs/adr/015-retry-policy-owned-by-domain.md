@@ -10,7 +10,7 @@ Execution failure and lease expiry require a business decision: retry later or m
 
 ## Decision
 
-Keep retry policy in the Job domain and orchestration in the control plane. The policy supports fixed or exponential delay, caps delay at 300 seconds, and stops when the current attempt reaches `maxAttempts`. A `NonRetryableError` from the Worker SDK marks the serialized error as non-retryable and sends the Job directly to `DEAD`.
+Keep retry policy in the Job domain and orchestration in the control plane. The policy supports fixed or exponential delay, caps delay at 300 seconds, and stops when the current attempt reaches `maxAttempts`. Each computed delay is shortened by a random amount of up to 20%, so the retry lands between 80% and 100% of the nominal delay and never beyond the cap. A `NonRetryableError` from the Worker SDK marks the serialized error as non-retryable and sends the Job directly to `DEAD`.
 
 Retryable failures move the Job to `RETRYING` with `nextAttemptAt`. The Retry Coordinator claims due Jobs under PostgreSQL locking, creates the next Execution with `attempt + 1`, and writes its Outbox event in the same transaction.
 
@@ -32,7 +32,8 @@ Rejected because it would hold message processing open during backoff and make c
 
 - Retry decisions are persisted, queryable, and independent of broker topology.
 - Each retry creates a distinct Execution; `(job_id, attempt)` prevents duplicate attempts.
-- Exponential backoff has a maximum delay but no jitter, so many simultaneous failures can become due together.
+- Jitter spreads retries of simultaneous failures over the last fifth of the delay. A retry can therefore run up to 20% earlier than the configured delay.
+- A due retry waits while its queue is paused or at its concurrency limit.
 - The polling coordinator can add up to its polling interval before a due retry is dispatched.
 
 ## Related

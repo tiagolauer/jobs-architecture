@@ -7,6 +7,7 @@ import { transitionExecution } from "../domain/execution-state-machine.js";
 import { ExecutionStatus } from "../domain/execution-status.js";
 import type { ExecutionRepository } from "./execution-repository.js";
 import type { DatabaseSession } from "../../shared/database/types.js";
+import type { RandomSource } from "../../jobs/domain/retry-policy.js";
 import { classifyTerminalExecutionEvent } from "../domain/terminal-execution-event.js";
 import { applyJobRetryDecision } from "./apply-job-retry-decision.js";
 import { recordTerminalExecutionConflict } from "./record-terminal-execution-conflict.js";
@@ -19,6 +20,7 @@ export type HandleExecutionFailedInput = Readonly<{
   message: ExecutionFailed;
   database?: DatabaseSession;
   now?: () => Date;
+  random?: RandomSource;
 }>;
 
 export const handleExecutionFailed = async ({
@@ -29,6 +31,7 @@ export const handleExecutionFailed = async ({
   message,
   database,
   now = () => new Date(),
+  random,
 }: HandleExecutionFailedInput): Promise<void> => {
   const requestedStatus = message.payload.error.type === "ExecutionTimeoutError"
     ? ExecutionStatus.TIMED_OUT
@@ -100,6 +103,7 @@ export const handleExecutionFailed = async ({
     queueLookup,
     database,
     now: now(),
+    random,
   });
   await jobEventRepository.create(retryEvent, database);
 };

@@ -3,6 +3,7 @@ import type { JobEventRepository } from "../../jobs/application/job-event-reposi
 import { createJobEvent, JobEventType } from "../../jobs/domain/job-event.js";
 import { transitionJob } from "../../jobs/domain/job-state-machine.js";
 import { JobStatus } from "../../jobs/domain/job-status.js";
+import type { RandomSource } from "../../jobs/domain/retry-policy.js";
 import type { QueueLookup } from "../../queues/application/queue-lookup.js";
 import type { OutboxService } from "../../shared/outbox/application/outbox-service.js";
 import { transitionExecution } from "../domain/execution-state-machine.js";
@@ -20,6 +21,7 @@ export type LeaseReaperInput = Readonly<{
   outboxService: OutboxService;
   pollIntervalMs?: number;
   clock?: () => Date;
+  random?: RandomSource;
 }>;
 
 export class LeaseReaper {
@@ -81,6 +83,7 @@ export class LeaseReaper {
         queueLookup: this.input.queueLookup,
         database,
         now,
+        random: this.input.random,
       });
       await this.input.jobEventRepository.create(retryEvent, database);
 

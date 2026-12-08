@@ -4,9 +4,11 @@ import { transitionJob } from "../../jobs/domain/job-state-machine.js";
 import { JobStatus } from "../../jobs/domain/job-status.js";
 import type { Job } from "../../jobs/domain/job.js";
 import {
+  applyRetryJitter,
   calculateRetryDelay,
   MAX_RETRY_DELAY_MS,
   shouldRetry,
+  type RandomSource,
 } from "../../jobs/domain/retry-policy.js";
 import type { QueueLookup } from "../../queues/application/queue-lookup.js";
 import type { DatabaseSession } from "../../shared/database/types.js";
@@ -20,6 +22,7 @@ export type ApplyJobRetryDecisionInput = Readonly<{
   queueLookup: QueueLookup;
   database?: DatabaseSession;
   now: Date;
+  random?: RandomSource;
 }>;
 
 export const applyJobRetryDecision = async ({
@@ -31,6 +34,7 @@ export const applyJobRetryDecision = async ({
   queueLookup,
   database,
   now,
+  random = Math.random,
 }: ApplyJobRetryDecisionInput): Promise<JobEvent> => {
   if (!retryable) {
     await jobRepository.save({
@@ -62,7 +66,7 @@ export const applyJobRetryDecision = async ({
   } as const;
   const retry = shouldRetry(policy, attempt);
   const nextAttemptAt = retry
-    ? new Date(now.getTime() + calculateRetryDelay(policy, attempt)).toISOString()
+    ? new Date(now.getTime() + applyRetryJitter(calculateRetryDelay(policy, attempt), random)).toISOString()
     : null;
 
   await jobRepository.save({

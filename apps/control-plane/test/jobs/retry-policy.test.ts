@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  applyRetryJitter,
   calculateRetryDelay,
+  RETRY_JITTER_RATIO,
   shouldRetry,
   type RetryPolicy,
 } from "../../src/jobs/domain/retry-policy.js";
@@ -32,6 +34,16 @@ describe("retry policy", () => {
     expect(
       calculateRetryDelay(policy({ strategy: "exponential", maxDelayMs: 12_000 }), 3),
     ).toBe(12_000);
+  });
+
+  it("keeps the full delay when the random source returns zero", () => {
+    expect(applyRetryJitter(10_000, () => 0)).toBe(10_000);
+  });
+
+  it("shortens the delay by at most the jitter ratio and never exceeds it", () => {
+    expect(applyRetryJitter(10_000, () => 1)).toBe(10_000 * (1 - RETRY_JITTER_RATIO));
+    expect(applyRetryJitter(10_000, () => 0.5)).toBe(9_000);
+    expect(applyRetryJitter(0, () => 0.7)).toBe(0);
   });
 
   it("stops retrying when the maximum attempt count is reached", () => {

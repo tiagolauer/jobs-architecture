@@ -107,8 +107,36 @@ const queueLookup: QueueLookup = {
 };
 
 const fixedNow = (): Date => new Date("2026-08-15T12:00:00.000Z");
+const noJitter = (): number => 0;
 
 describe("handleExecutionFailed", () => {
+  it("schedules the retry earlier by at most the jitter ratio", async () => {
+    const executionRepository = new InMemoryExecutionRepository();
+    const jobRepository = new InMemoryJobRepository();
+    const job = {
+      ...createJob({ projectId: queue.projectId, queueId: queue.id, payload: {} }),
+      status: JobStatus.RUNNING,
+    } as const;
+    const execution = { ...createExecution({ jobId: job.id }), status: ExecutionStatus.RUNNING } as const;
+    executionRepository.executions.set(execution.id, execution);
+    jobRepository.jobs.set(job.id, job);
+
+    await handleExecutionFailed({
+      executionRepository,
+      jobRepository,
+      jobEventRepository: new InMemoryJobEventRepository(),
+      queueLookup,
+      message: createFailedMessage(execution.id, job.id),
+      now: fixedNow,
+      random: () => 1,
+    });
+
+    expect(jobRepository.jobs.get(job.id)).toMatchObject({
+      status: JobStatus.RETRYING,
+      nextAttemptAt: "2026-08-15T12:00:04.000Z",
+    });
+  });
+
   it.each([
     { retryable: true, status: JobStatus.RETRYING, nextAttemptAt: "2026-08-15T12:00:05.000Z" },
     { retryable: false, status: JobStatus.DEAD, nextAttemptAt: null },
@@ -131,6 +159,7 @@ describe("handleExecutionFailed", () => {
       queueLookup,
       message: createFailedMessage(execution.id, job.id, retryable),
       now: fixedNow,
+      random: noJitter,
     });
 
     expect(executionRepository.executions.get(execution.id)).toMatchObject({ status: ExecutionStatus.FAILED });
@@ -156,6 +185,7 @@ describe("handleExecutionFailed", () => {
       queueLookup,
       message: createFailedMessage(execution.id, job.id),
       now: fixedNow,
+      random: noJitter,
     });
 
     expect(executionRepository.executions.get(execution.id)).toMatchObject({ status: ExecutionStatus.FAILED });
@@ -185,6 +215,7 @@ describe("handleExecutionFailed", () => {
       queueLookup,
       message: createFailedMessage(execution.id, job.id, true, "ExecutionTimeoutError"),
       now: fixedNow,
+      random: noJitter,
     });
 
     expect(executionRepository.executions.get(execution.id)).toMatchObject({ status: ExecutionStatus.TIMED_OUT });
@@ -296,7 +327,7 @@ describe("handleExecutionFailed", () => {
     executionRepository.executions.set(execution.id, execution);
     jobRepository.jobs.set(job.id, job);
 
-    await handleExecutionFailed({ executionRepository, jobRepository, jobEventRepository, queueLookup, message, now: fixedNow });
+    await handleExecutionFailed({ executionRepository, jobRepository, jobEventRepository, queueLookup, message, now: fixedNow, random: noJitter });
     await handleExecutionFailed({
       executionRepository,
       jobRepository,
