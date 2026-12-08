@@ -6,7 +6,7 @@ Accepted
 
 ## Context
 
-The control plane persists dispatch requests in an Outbox, retries publication after broker outages, and deduplicates consumed integration messages by `messageId`. Workers acknowledge an execution after reporting `execution.started`, then run the handler and report its terminal result.
+The control plane persists dispatch requests in an Outbox, retries publication after broker outages, and deduplicates consumed integration messages by `messageId`. Workers report `execution.started`, acknowledge the request once the control plane accepts the start ([ADR 026](026-start-handshake.md)), then run the handler and report its terminal result.
 
 Failures can still create duplicate delivery. RabbitMQ may accept a publication before the control plane records it as published, and a worker may apply an external side effect before its terminal report reaches the control plane.
 

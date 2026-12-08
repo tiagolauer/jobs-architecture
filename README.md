@@ -92,6 +92,7 @@ docker compose -f infra/docker/compose.yaml --profile app up -d --build
 | `PORT` | `3000` | HTTP port. |
 | `LOG_LEVEL` | `info` | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent`. |
 | `RETENTION_DAYS` | `7` | Age after which published outbox rows, processed inbox rows and events of finished jobs are deleted. `0` disables the sweeper. |
+| `DISPATCH_REDELIVERY_SECONDS` | `60` | Interval after which a dispatched execution that no worker started is requested again. Requests expire in the broker after the same interval. `0` disables both. |
 | `SHUTDOWN_TIMEOUT_MS` | `30000` | Time allowed for a graceful shutdown before the process exits with an error. |
 
 Invalid configuration stops the process at startup with every problem listed.
@@ -110,6 +111,8 @@ Run `runner` without arguments for the full command list.
 
 `createWorker` reads `RABBITMQ_URL` unless a transport is injected. `concurrency` bounds the handlers one process runs at a time; without it the process runs every delivery it receives and relies on the queue limit. The example worker reads it from `WORKER_CONCURRENCY`.
 
+A worker runs a handler only after the control plane accepts the start. `startDecisionTimeoutMs`, five seconds by default, is how long it waits before asking again.
+
 ## HTTP API
 
 All `/api` routes require `Authorization: Bearer <token>`. The admin token can call everything. A project API key can call only routes under its own project.
@@ -126,7 +129,7 @@ All `/api` routes require `Authorization: Bearer <token>`. The admin token can c
 | `POST /api/v1/projects/:projectId/jobs` | Submit a job. Accepts `scheduledAt`, `options.maxAttempts`, `options.timeoutMs` and an `Idempotency-Key` header. |
 | `GET /api/v1/projects/:projectId/jobs` | List jobs, newest first. Filters: `status`, `queue`. Pagination: `limit` (1 to 200, default 50) and `cursor`. |
 | `GET /api/v1/projects/:projectId/jobs/:jobId` | Get a job. |
-| `POST /api/v1/projects/:projectId/jobs/:jobId/cancel` | Cancel a pending, scheduled or queued job, or request cancellation of a running one. |
+| `POST /api/v1/projects/:projectId/jobs/:jobId/cancel` | Cancel a pending, scheduled, retrying or queued job, or request cancellation of a running one. |
 | `GET /api/v1/projects/:projectId/jobs/:jobId/executions` | List the attempts of a job. |
 | `GET /api/v1/projects/:projectId/executions/:executionId` | Get one attempt. |
 | `GET /api/v1/projects/:projectId/workers` | List workers. Filter: `status` (`online`, `offline`). |
@@ -170,6 +173,7 @@ Integration, end-to-end and failure suites start PostgreSQL and RabbitMQ through
 ## Known limits
 
 - Workers authenticate only with their RabbitMQ credentials. Isolation between projects on the worker side depends on broker permissions.
-- An execution that no worker ever starts holds its concurrency slot until the job is cancelled; nothing times it out. A `retrying` job cannot be cancelled.
+- While no worker serves a queue, its dispatched jobs keep their concurrency slots. Requests are delivered again automatically, but only cancelling the jobs frees the slots.
+- Handlers do not start while the control plane is down: a worker waits for its start to be accepted.
 - Queue settings cannot be changed through the API after creation.
 - Cancellation and timeouts are cooperative: a handler that ignores its `AbortSignal` keeps running.

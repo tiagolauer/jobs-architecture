@@ -11,7 +11,7 @@ This document records the reliability guarantees implemented through Milestone 4
 | Job persistence | Yes. PostgreSQL persists the Job lifecycle, retry time, and reliability history. |
 | Execution persistence | Yes. Every attempt is a distinct persisted Execution with status, worker, lease, fencing token, timestamps, result, or error. |
 | Transactional dispatch | Yes. Job state, Execution, Job event, and Outbox event are committed atomically. |
-| Broker outage recovery | Yes. Pending Outbox rows remain unpublished and are retried; control plane subscriptions reconnect after RabbitMQ returns. |
+| Broker outage recovery | Yes. Pending Outbox rows remain unpublished and are retried; control plane and worker subscriptions are restored after RabbitMQ returns. |
 | Control plane restart recovery | Yes. Outbox, retry, lease, inbox, Job, and Execution state are rebuilt from PostgreSQL. |
 | Worker crash detection | Yes. Heartbeat-renewed leases expire and the reaper marks the Execution `ABANDONED`. |
 | Automatic retry | Yes. Retryable failures and abandoned Executions follow queue policy until success or `DEAD`. |
@@ -20,12 +20,14 @@ This document records the reliability guarantees implemented through Milestone 4
 | Concurrency limit | Yes. At most `concurrency` Jobs of a queue are `queued`, `running` or `cancelling` at once; the rest wait as `pending` and are released in submission order. |
 | Pause and resume | Yes. A paused queue accepts submissions and dispatches nothing new; resume drains the backlog through the scheduler. |
 | Execution timeout | Cooperative. The worker aborts the handler's signal at the deadline and reports `TIMED_OUT`; lease expiry covers a worker that cannot run its timer. |
-| Cancellation | Immediate for `pending`, `scheduled` and `queued` Jobs. Cooperative for a running Job. Not available while a Job is `retrying`. |
+| Start admission | Yes. A worker runs a handler only after the control plane accepts its `execution.started`. Starts for cancelled, finished or foreign Executions are rejected and never reach the handler. |
+| Lost dispatch recovery | Yes. A `dispatched` Execution that no worker starts is requested again every `DISPATCH_REDELIVERY_SECONDS`, without consuming an attempt. |
+| Cancellation | Immediate for `pending`, `scheduled`, `retrying` and `queued` Jobs. Cooperative for a running Job. |
 | Lease | Yes. A running Execution has a renewable lease, 30 seconds by default. |
 | Heartbeat | Yes. Ready and draining workers report active Executions every 10 seconds by default; worker status becomes offline after 30 seconds without a heartbeat. |
 | Fencing tokens | Yes. Attempts expose monotonically increasing tokens within a Job. Enforcement in external systems is optional. |
 | Duplicate message tolerance | Yes for platform state. Inbox deduplication handles repeated message IDs inside the retention window, and equivalent terminal events are idempotent. Duplicate handler execution remains possible. |
-| Rejected message retention | Yes. A delivery a consumer rejects as invalid or permanent is copied to `runner.dead-letter` with its reason before it is acknowledged. |
+| Rejected message retention | Yes. A delivery a consumer rejects as invalid or permanent is copied to `runner.dead-letter` with its reason before it is acknowledged. Transient consumer errors are requeued after a one-second pause. |
 | Exactly-once execution | No. The platform uses at-least-once delivery. |
 
 ## Lifecycle and recovery
@@ -37,8 +39,8 @@ Job persisted
 Execution + Outbox committed
     |
     v
-RabbitMQ -> Worker -> started + ACK
-                         |
+RabbitMQ -> Worker -> started -> accepted -> ACK
+                         |          (rejected -> ACK, request dropped)
                          v
                   lease + heartbeat
                     /         \
@@ -71,7 +73,8 @@ A slot is taken at dispatch and released when the Job leaves `queued`, `running`
 - The Inbox records each consumed integration `messageId` in the same transaction as its state changes. Redelivery with the same ID becomes a no-op.
 - Two equivalent terminal messages with different IDs leave the existing terminal result unchanged.
 - A conflicting terminal event is rejected instead of changing an already terminal Execution.
-- Duplicate `execution.requested` delivery may run the handler more than once. It does not create another Execution record, but it can repeat external side effects.
+- A duplicate `execution.requested` does not start a second handler for the same Execution. A worker drops a copy of an Execution it already holds, and the control plane rejects a start for an Execution that is running elsewhere or already finished.
+- A handler can still run more than once for the same Job: a retry after a lease expiry creates a new Execution that may overlap the old handler.
 
 ## Remaining failure windows
 
@@ -79,9 +82,13 @@ A slot is taken at dispatch and released when the Job leaves `queued`, `running`
 
 RabbitMQ can confirm a publish and the process or database transaction can fail before `published_at` is committed. The Outbox row remains pending and can publish the request again. This is an intentional at-least-once trade-off.
 
+### Start requested -> no answer
+
+The worker publishes `execution.started` and waits for `execution.start.decided` with the request unacknowledged. While the control plane is down no handler starts; the worker repeats the start every five seconds and proceeds when it is answered. If the worker stops first, the broker redelivers the request to another worker. If the control plane accepted the start but the worker died before reading the answer, the Execution is `RUNNING` with nobody running it, and lease expiry recovers it.
+
 ### Worker ACK -> crash
 
-The worker publishes `execution.started`, acknowledges the request, and then executes the handler. If it crashes, the lease eventually expires and the Execution becomes `ABANDONED`; retry policy can create a replacement attempt. Recovery is automatic, but completion waits for lease expiry and the replacement can overlap with an old handler that is still running but unable to heartbeat.
+Once its start is accepted, the worker acknowledges the request and executes the handler. If it crashes, the lease eventually expires and the Execution becomes `ABANDONED`; retry policy can create a replacement attempt. Recovery is automatic, but completion waits for lease expiry and the replacement can overlap with an old handler that is still running but unable to heartbeat.
 
 ### Local timeout -> lease expiry
 
@@ -93,11 +100,15 @@ If RabbitMQ is temporarily unavailable after the handler finishes, the running w
 
 ### Dispatched but never started
 
-A slot is held from dispatch. If no worker consumes the queue, or a worker dead-letters the request because it cannot parse it, the Execution stays `DISPATCHED`. No lease exists yet, so the reaper does not recover it and its slot stays taken. With a concurrency of one this stops the queue. Nothing detects this automatically. Recovery is an operator action: cancel the Job, which closes the Execution and frees the slot, start a worker for the queue, or republish the request from `runner.dead-letter` after fixing its cause.
+A request can be lost: the exchange drops it when no worker has bound the queue yet, a worker dead-letters it because it cannot parse it, or the broker loses the queue. The Execution stays `DISPATCHED` with no lease, so the reaper does not see it.
+
+The control plane requests such an Execution again once per `DISPATCH_REDELIVERY_SECONDS` and records `EXECUTION_REDELIVERED` in the Job history. Requests expire in the broker after the same interval, so copies do not pile up. The Job stays `queued`, keeps its slot and does not consume an attempt.
+
+What is not automatic: while no worker serves the queue, its Jobs wait and their slots stay taken. A request that no worker can parse is dead-lettered again on every redelivery. In both cases the operator cancels the Job or fixes the workers.
 
 ### Cancelled request still in the broker
 
-Cancelling a `queued` Job does not remove its request from RabbitMQ. A worker that receives it later reports `execution.started` and begins the handler. The control plane keeps the Execution `CANCELLED` and replies with a cancel request for that worker, so a cooperative handler is aborted shortly after it starts. Side effects performed before the abort are not undone, and a handler that ignores the signal completes; its report is stored as a terminal conflict.
+Cancelling a `queued` Job does not remove its request from RabbitMQ. When a worker receives it and asks to start, the control plane rejects the start, the worker drops the request and the handler never runs. The Execution stays `CANCELLED` with no worker and no start time.
 
 ### Dead-letter copy -> acknowledgement
 
@@ -125,3 +136,5 @@ Heartbeat renewal requires the current worker ID, lease ID, and fencing token. A
 - [ADR 021: Queue Concurrency Limit](../adr/021-queue-concurrency-limit.md)
 - [ADR 023: Application-Level Dead-Lettering](../adr/023-application-level-dead-lettering.md)
 - [ADR 024: Operational Data Retention](../adr/024-operational-data-retention.md)
+- [ADR 026: Start Handshake Before the Handler Runs](../adr/026-start-handshake.md)
+- [ADR 027: Redelivery of Dispatched Executions](../adr/027-dispatch-redelivery.md)

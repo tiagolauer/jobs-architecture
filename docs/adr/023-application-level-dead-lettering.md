@@ -12,7 +12,9 @@ Consumers reject messages they can never process: an invalid envelope or payload
 
 Dead-letter in the application. Before settling a rejected delivery, the consumer republishes the original bytes to the durable fanout exchange `runner.dead-letter`, waits for the publisher confirm, and then acknowledges the original. The copy keeps the original routing key and carries three headers: `x-dead-letter-reason` (`invalid_message` or `rejected_by_consumer`), `x-dead-letter-source-queue` and `x-dead-lettered-at`. If the copy cannot be confirmed, the original is requeued.
 
-The control plane bus and the worker transport both do this and both declare the exchange and the durable queue `runner.dead-letter` bound to it. Transient handler errors keep the existing behaviour and are requeued.
+The control plane bus and the worker transport both do this and both declare the exchange and the durable queue `runner.dead-letter` bound to it.
+
+In the control plane, a consumer error that a retry cannot fix is dead-lettered as `rejected_by_consumer`: a report for an Execution that does not exist, or a state transition the domain forbids. Every other error is treated as transient and requeued after a one-second pause, so a database outage does not turn into a redelivery loop at full speed.
 
 ## Alternatives
 

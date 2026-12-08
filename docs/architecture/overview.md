@@ -50,6 +50,8 @@ scheduled --> pending --> queued --> running --> succeeded
     +------------+-----------+--> cancelled <--- cancelling <--+
 ```
 
+A `retrying` Job can also be cancelled directly while it waits for its next attempt.
+
 `queued`, `running` and `cancelling` Jobs hold one slot of their queue's concurrency. An Execution ends as `succeeded`, `failed`, `timed_out`, `abandoned` or `cancelled`.
 
 ## Module boundaries
