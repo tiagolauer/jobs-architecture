@@ -2,6 +2,10 @@ import { buildApp } from "./app.js";
 import { createDatabase } from "./shared/database/factory.js";
 import { migrate } from "./shared/database/migrate.js";
 import { controlPlaneMigrations } from "./migrations.js";
+import { loadEnvironment } from "./shared/config/environment.js";
+import { deleteProcessedInboxMessagesBefore } from "./shared/inbox/inbox-retention.js";
+import { installGracefulShutdown } from "./shared/lifecycle/graceful-shutdown.js";
+import { RetentionSweeper } from "./shared/retention/application/retention-sweeper.js";
 import { PostgresProjectRepository } from "./projects/infrastructure/postgres-project-repository.js";
 import { PostgresQueueRepository } from "./queues/infrastructure/postgres-queue-repository.js";
 import { PostgresJobRepository } from "./jobs/infrastructure/postgres-job-repository.js";
@@ -39,18 +43,15 @@ import { LeaseReaper } from "./executions/application/lease-reaper.js";
 import { PostgresJobEventRepository } from "./jobs/infrastructure/postgres-job-event-repository.js";
 import { SchedulerCoordinator } from "./scheduling/application/scheduler-coordinator.js";
 
-const connectionString = process.env.DATABASE_URL;
-const rabbitMqUrl = process.env.RABBITMQ_URL;
+const MILLISECONDS_PER_DAY = 86_400_000;
+const loadedEnvironment = loadEnvironment(process.env);
 
-if (!connectionString) {
-  throw new Error("DATABASE_URL is required");
+if (!loadedEnvironment.ok) {
+  throw new Error(`Invalid environment: ${loadedEnvironment.errors.join("; ")}`);
 }
 
-if (!rabbitMqUrl) {
-  throw new Error("RABBITMQ_URL is required");
-}
-
-const database = createDatabase({ connectionString });
+const { environment } = loadedEnvironment;
+const database = createDatabase({ connectionString: environment.databaseUrl });
 await migrate(database, controlPlaneMigrations);
 const jobRepository = new PostgresJobRepository(database);
 const jobEventRepository = new PostgresJobEventRepository(database);
@@ -62,7 +63,7 @@ const outboxService = new PostgresOutboxService(database);
 const projectRepository = new PostgresProjectRepository(database);
 const workerRepository = new PostgresWorkerRepository(database);
 const projectLookup = createProjectLookup(projectRepository);
-const messageBus = await RabbitMqMessageBus.connect({ url: rabbitMqUrl });
+const messageBus = await RabbitMqMessageBus.connect({ url: environment.rabbitMqUrl });
 const outboxPublisher = new OutboxPublisher(outboxRepository, messageBus);
 const schedulerCoordinator = new SchedulerCoordinator({
   jobRepository,
@@ -87,6 +88,19 @@ const leaseReaper = new LeaseReaper({
   queueLookup,
   outboxService,
 });
+const retentionSweeper = environment.retentionDays > 0
+  ? new RetentionSweeper({
+    retentionMs: environment.retentionDays * MILLISECONDS_PER_DAY,
+    targets: [
+      { name: "outbox", deleteExpired: (cutoff, limit) => outboxRepository.deletePublishedBefore(cutoff, limit) },
+      { name: "inbox", deleteExpired: (cutoff, limit) => deleteProcessedInboxMessagesBefore(database, cutoff, limit) },
+      {
+        name: "job_events",
+        deleteExpired: (cutoff, limit) => jobEventRepository.deleteForFinishedJobsBefore(cutoff, limit),
+      },
+    ],
+  })
+  : undefined;
 const unsubscribeWorkerRegistrations = await messageBus.subscribe({
   queueName: "control-plane.worker-registrations",
   routingKey: "project.*.worker.registered",
@@ -231,9 +245,9 @@ const app = buildApp({
     outboxService,
   }),
 });
-const port = Number(process.env.PORT ?? 3000);
 
 app.addHook("onClose", async () => {
+  await retentionSweeper?.stop();
   await leaseReaper.stop();
   await retryCoordinator.stop();
   await schedulerCoordinator.stop();
@@ -248,8 +262,19 @@ app.addHook("onClose", async () => {
   await database.end();
 });
 
-await app.listen({ host: "0.0.0.0", port });
+installGracefulShutdown({
+  close: () => app.close(),
+  exit: (code) => process.exit(code),
+  logger: {
+    info: (message) => app.log.info(message),
+    error: (error, message) => app.log.error(error, message),
+  },
+  timeoutMs: environment.shutdownTimeoutMs,
+});
+
+await app.listen({ host: "0.0.0.0", port: environment.port });
 outboxPublisher.start();
 schedulerCoordinator.start();
 retryCoordinator.start();
 leaseReaper.start();
+retentionSweeper?.start();

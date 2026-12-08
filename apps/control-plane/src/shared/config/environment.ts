@@ -1,0 +1,71 @@
+export type Environment = Readonly<{
+  databaseUrl: string;
+  rabbitMqUrl: string;
+  port: number;
+  retentionDays: number;
+  shutdownTimeoutMs: number;
+}>;
+
+export type LoadEnvironmentResult =
+  | Readonly<{ ok: true; environment: Environment }>
+  | Readonly<{ ok: false; errors: readonly string[] }>;
+
+type EnvironmentSource = Readonly<Record<string, string | undefined>>;
+
+type IntegerRule = Readonly<{
+  name: string;
+  defaultValue: number;
+  minimum: number;
+  maximum: number;
+}>;
+
+const PORT_RULE: IntegerRule = { name: "PORT", defaultValue: 3000, minimum: 1, maximum: 65_535 };
+const RETENTION_DAYS_RULE: IntegerRule = { name: "RETENTION_DAYS", defaultValue: 7, minimum: 0, maximum: 3_650 };
+const SHUTDOWN_TIMEOUT_MS_RULE: IntegerRule = {
+  name: "SHUTDOWN_TIMEOUT_MS",
+  defaultValue: 30_000,
+  minimum: 1_000,
+  maximum: 600_000,
+};
+const INTEGER_PATTERN = /^\d+$/;
+
+const readRequired = (source: EnvironmentSource, name: string, errors: string[]): string => {
+  const value = source[name]?.trim() ?? "";
+
+  if (value.length === 0) {
+    errors.push(`${name} is required`);
+  }
+
+  return value;
+};
+
+const readInteger = (source: EnvironmentSource, rule: IntegerRule, errors: string[]): number => {
+  const raw = source[rule.name]?.trim();
+
+  if (raw === undefined || raw.length === 0) {
+    return rule.defaultValue;
+  }
+
+  const value = Number(raw);
+
+  if (!INTEGER_PATTERN.test(raw) || value < rule.minimum || value > rule.maximum) {
+    errors.push(`${rule.name} must be an integer between ${rule.minimum} and ${rule.maximum}`);
+
+    return rule.defaultValue;
+  }
+
+  return value;
+};
+
+export const loadEnvironment = (source: EnvironmentSource): LoadEnvironmentResult => {
+  const errors: string[] = [];
+  const environment: Environment = {
+    databaseUrl: readRequired(source, "DATABASE_URL", errors),
+    rabbitMqUrl: readRequired(source, "RABBITMQ_URL", errors),
+    port: readInteger(source, PORT_RULE, errors),
+    retentionDays: readInteger(source, RETENTION_DAYS_RULE, errors),
+    shutdownTimeoutMs: readInteger(source, SHUTDOWN_TIMEOUT_MS_RULE, errors),
+  };
+
+  return errors.length > 0 ? { ok: false, errors } : { ok: true, environment };
+};
