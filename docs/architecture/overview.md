@@ -88,7 +88,7 @@ See [Execution semantics](execution-semantics.md) for the exact guarantees and r
 | Incident controls | Queue pause and resume, Job cancellation, remote worker drain. |
 | Health | `/health/live`, `/health/ready` (PostgreSQL and RabbitMQ). |
 | Metrics | `/metrics`: unfinished Jobs per queue and status, pending Outbox events and age, online workers, HTTP latency. |
-| Rejected messages | Copied to the `runner.dead-letter` queue with reason and source. |
+| Rejected messages | Copied to the `runner.dead-letter` queue with reason and source, then moved by the control plane into the `dead_letters` table. |
 | Table growth | Retention Sweeper for Outbox, Inbox and Job events. Jobs and Executions are kept. |
 
 ## Decisions
@@ -110,5 +110,7 @@ See [Execution semantics](execution-semantics.md) for the exact guarantees and r
 - [ADR 021: Queue Concurrency Limit](../adr/021-queue-concurrency-limit.md)
 - [ADR 022: Project API Keys](../adr/022-project-api-keys.md)
 - [ADR 023: Application-Level Dead-Lettering](../adr/023-application-level-dead-lettering.md)
+- [ADR 028: Dead-Letter Intake](../adr/028-dead-letter-intake.md)
+- [ADR 029: One Work Queue per Project Queue](../adr/029-shared-work-queues.md)
 - [ADR 024: Operational Data Retention](../adr/024-operational-data-retention.md)
 - [ADR 025: State-Derived Observability](../adr/025-state-derived-observability.md)

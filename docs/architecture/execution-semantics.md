@@ -27,7 +27,7 @@ This document records the reliability guarantees implemented through Milestone 4
 | Heartbeat | Yes. Ready and draining workers report active Executions every 10 seconds by default; worker status becomes offline after 30 seconds without a heartbeat. |
 | Fencing tokens | Yes. Attempts expose monotonically increasing tokens within a Job. Enforcement in external systems is optional. |
 | Duplicate message tolerance | Yes for platform state. Inbox deduplication handles repeated message IDs inside the retention window, and equivalent terminal events are idempotent. Duplicate handler execution remains possible. |
-| Rejected message retention | Yes. A delivery a consumer rejects as invalid or permanent is copied to `runner.dead-letter` with its reason before it is acknowledged. Transient consumer errors are requeued after a one-second pause. |
+| Rejected message retention | Yes. A delivery a consumer rejects as invalid or permanent is copied to `runner.dead-letter` with its reason before it is acknowledged. Transient consumer errors are requeued after a one-second pause. The control plane moves the copies into PostgreSQL. |
 | Exactly-once execution | No. The platform uses at-least-once delivery. |
 
 ## Lifecycle and recovery
@@ -104,7 +104,7 @@ A request can be lost: the exchange drops it when no worker has bound the queue 
 
 The control plane requests such an Execution again once per `DISPATCH_REDELIVERY_SECONDS` and records `EXECUTION_REDELIVERED` in the Job history. Requests expire in the broker after the same interval, so copies do not pile up. The Job stays `queued`, keeps its slot and does not consume an attempt.
 
-What is not automatic: while no worker serves the queue, its Jobs wait and their slots stay taken. A request that no worker can parse is dead-lettered again on every redelivery. In both cases the operator cancels the Job or fixes the workers.
+What is not automatic: while no worker serves the queue, its Jobs wait and their slots stay taken. The operator cancels the Jobs or starts workers. A request that a worker cannot parse does not wait: when its dead letter reaches the control plane, the Execution fails with `UndeliverableExecutionError` and the Job becomes `DEAD`.
 
 ### Cancelled request still in the broker
 
@@ -112,7 +112,7 @@ Cancelling a `queued` Job does not remove its request from RabbitMQ. When a work
 
 ### Dead-letter copy -> acknowledgement
 
-A rejected delivery is published to `runner.dead-letter` and acknowledged afterwards. A crash between the two leaves a copy in the dead-letter queue and redelivers the original, which is then rejected and copied again.
+A rejected delivery is published to `runner.dead-letter` and acknowledged afterwards. A crash between the two leaves a copy in the dead-letter queue and redelivers the original, which is then rejected and copied again. The control plane consumes that queue, stores each message in `dead_letters` and acknowledges it after the commit, so the same crash window can store a message twice.
 
 ### Inbox retention
 
@@ -135,6 +135,8 @@ Heartbeat renewal requires the current worker ID, lease ID, and fencing token. A
 - [ADR 019: Worker-Enforced Execution Timeouts](../adr/019-worker-enforced-execution-timeouts.md)
 - [ADR 021: Queue Concurrency Limit](../adr/021-queue-concurrency-limit.md)
 - [ADR 023: Application-Level Dead-Lettering](../adr/023-application-level-dead-lettering.md)
+- [ADR 028: Dead-Letter Intake](../adr/028-dead-letter-intake.md)
+- [ADR 029: One Work Queue per Project Queue](../adr/029-shared-work-queues.md)
 - [ADR 024: Operational Data Retention](../adr/024-operational-data-retention.md)
 - [ADR 026: Start Handshake Before the Handler Runs](../adr/026-start-handshake.md)
 - [ADR 027: Redelivery of Dispatched Executions](../adr/027-dispatch-redelivery.md)

@@ -95,9 +95,10 @@ docker compose -f infra/docker/compose.yaml --profile app up -d --build
 | `DATABASE_URL` | required | PostgreSQL connection string. Migrations run at startup. |
 | `RABBITMQ_URL` | required | RabbitMQ connection string. |
 | `ADMIN_TOKEN` | required | Bearer token for administrative access. At least 32 characters. |
+| `METRICS_TOKEN` | unset | When set, `GET /metrics` requires it as a bearer token. At least 32 characters. |
 | `PORT` | `3000` | HTTP port. |
 | `LOG_LEVEL` | `info` | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent`. |
-| `RETENTION_DAYS` | `7` | Age after which published outbox rows, processed inbox rows and events of finished jobs are deleted. `0` disables the sweeper. |
+| `RETENTION_DAYS` | `7` | Age after which published outbox rows, processed inbox rows, stored dead letters and events of finished jobs are deleted. `0` disables the sweeper. |
 | `DISPATCH_REDELIVERY_SECONDS` | `60` | Interval after which a dispatched execution that no worker started is requested again. Requests expire in the broker after the same interval. `0` disables both. |
 | `SHUTDOWN_TIMEOUT_MS` | `30000` | Time allowed for a graceful shutdown before the process exits with an error. |
 
@@ -143,8 +144,9 @@ All `/api` routes require `Authorization: Bearer <token>`. The admin token can c
 | `GET /api/v1/projects/:projectId/jobs/:jobId/executions` | List the attempts of a job. |
 | `GET /api/v1/projects/:projectId/executions/:executionId` | Get one attempt. |
 | `GET /api/v1/projects/:projectId/workers` | List workers. Filter: `status` (`online`, `offline`). |
-| `GET /api/v1/projects/:projectId/workers/:workerId` | Get a worker. |
+| `GET /api/v1/projects/:projectId/workers/:workerId` | Get a worker, including the protocol revision it announced and whether it matches the control plane. |
 | `POST /api/v1/projects/:projectId/workers/:workerId/drain` | Ask a worker to finish its active work and stop. |
+| `GET /api/v1/dead-letters` | List the newest dead-lettered messages. Admin only. `limit` from 1 to 200, default 50. |
 
 Errors share one shape: `{ "error": { "code", "message", "requestId" } }`.
 
@@ -156,18 +158,21 @@ Errors share one shape: `{ "error": { "code", "message", "requestId" } }`.
 | `GET /health/ready` | PostgreSQL and RabbitMQ are reachable. Answers `503` with a per-dependency report otherwise. |
 | `GET /metrics` | Prometheus metrics. |
 
-The probes and `/metrics` are not authenticated. Keep the port on a private network.
+The probes are not authenticated, and `/metrics` is open unless `METRICS_TOKEN` is set. Keep the port on a private network either way.
 
 Metrics worth alerting on:
 
 - `runner_jobs{project_id,queue,status}`: unfinished jobs. A growing `pending` series means a queue is paused, saturated or has no workers.
 - `runner_outbox_pending_events` and `runner_outbox_oldest_pending_age_seconds`: dispatch is not reaching the broker.
 - `runner_workers_online`: workers with a heartbeat in the last 30 seconds.
+- `runner_dead_letters{reason}`: rejected messages kept by the control plane. Any growth deserves a look.
 - `runner_http_request_duration_seconds`: API latency by route and status.
 
-Messages a consumer rejects are copied to the RabbitMQ queue `runner.dead-letter` with their reason and source queue. Nothing consumes that queue; monitor its depth and give it a length or TTL policy in production.
+Messages a consumer rejects are copied to the RabbitMQ queue `runner.dead-letter` with their reason and source queue. The control plane drains that queue into PostgreSQL, where `GET /api/v1/dead-letters` lists them. If a worker could not read an execution request, the job behind it is marked dead instead of being redelivered forever. A `runner.dead-letter` depth that keeps growing means the control plane is not draining it.
 
-Jobs and executions are never deleted. The retention sweeper only trims the outbox, the inbox and events of finished jobs.
+Jobs and executions are never deleted. The retention sweeper only trims the outbox, the inbox, stored dead letters and events of finished jobs.
+
+All workers of a project consume a queue from one RabbitMQ queue, `work.{projectId}.{queue}`. Versions before this used `worker.{projectId}.{name}.{queue}`; delete those queues after upgrading, or they keep receiving copies nobody reads.
 
 ## Development
 

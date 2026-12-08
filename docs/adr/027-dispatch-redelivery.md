@@ -42,7 +42,7 @@ Rejected because changing the arguments of a durable queue that already exists f
 
 - A lost request is recovered within one interval. A Job submitted before any worker bound its queue starts within one interval after a worker appears.
 - A request that waits in a worker queue longer than the interval expires and re-enters at the tail. Order among waiting requests is approximate when workers are slower than the queue's concurrency.
-- A request that no worker can parse is redelivered and dead-lettered once per interval until the Job is cancelled.
+- A request that a worker cannot parse is dead-lettered, and the control plane then fails its Execution and marks the Job dead. See [ADR 028](028-dead-letter-intake.md).
 - The slot is still not released automatically. While no worker serves the queue, its Jobs wait; cancelling them is the way out.
 - Each redelivery adds one Outbox row and one Job event. The number of stuck Executions per queue is bounded by its concurrency.
 

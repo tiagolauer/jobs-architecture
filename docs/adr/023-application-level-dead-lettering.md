@@ -34,11 +34,11 @@ Rejected because rejection happens when the database or the payload may be the p
 
 - Rejected messages are kept with their reason and origin and can be inspected or republished with standard RabbitMQ tooling.
 - Copy and acknowledge are not atomic. A crash between them leaves one copy in the dead-letter queue and redelivers the original; this matches the at-least-once model.
-- Nothing consumes or expires `runner.dead-letter`. It needs monitoring and, in production, a length or TTL policy.
-- A dead-lettered `execution.requested` leaves its Execution `dispatched`. The Job keeps its concurrency slot and needs operator action.
+- The control plane drains `runner.dead-letter` into PostgreSQL and fails the Execution behind an unreadable request. See [ADR 028](028-dead-letter-intake.md).
 
 ## Related
 
 - [Execution semantics](../architecture/execution-semantics.md)
 - [ADR 003: RabbitMQ Execution Broker](003-rabbitmq-execution-broker.md)
 - [ADR 012: At-Least-Once Delivery](012-at-least-once-delivery.md)
+- [ADR 028: Dead-Letter Intake](028-dead-letter-intake.md)
