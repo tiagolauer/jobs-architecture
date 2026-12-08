@@ -5,6 +5,13 @@ export type MessageAcknowledgement = Readonly<{
   nack: () => void;
 }>;
 
+export type IncomingDelivery = Readonly<{
+  routingKey: string;
+  content: Buffer;
+  signature: string | undefined;
+  message: MessageEnvelope<unknown, string>;
+}>;
+
 export type Subscription<TPayload = unknown> = Readonly<{
   queueName: string;
   routingKey: string;
@@ -16,6 +23,7 @@ export type Subscription<TPayload = unknown> = Readonly<{
   prefetch?: number;
   parsePayload: (payload: unknown) => TPayload;
   classifyError?: (error: unknown) => "discard" | "requeue";
+  authenticate?: (delivery: IncomingDelivery) => Promise<boolean>;
   onMessage: (message: MessageEnvelope<TPayload, string>, acknowledgement: MessageAcknowledgement) => Promise<void>;
 }>;
 

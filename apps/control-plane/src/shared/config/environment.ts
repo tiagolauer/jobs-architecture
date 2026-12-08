@@ -8,6 +8,7 @@ export type Environment = Readonly<{
   shutdownTimeoutMs: number;
   adminToken: string;
   metricsToken: string | undefined;
+  workerKeySecret: string | undefined;
   logLevel: LogLevel;
 }>;
 
@@ -46,6 +47,7 @@ const SHUTDOWN_TIMEOUT_MS_RULE: IntegerRule = {
 const DEFAULT_LOG_LEVEL: LogLevel = "info";
 const MINIMUM_ADMIN_TOKEN_LENGTH = 32;
 const MINIMUM_METRICS_TOKEN_LENGTH = 32;
+const MINIMUM_WORKER_KEY_SECRET_LENGTH = 32;
 const INTEGER_PATTERN = /^\d+$/;
 
 const readRequired = (source: EnvironmentSource, name: string, errors: string[]): string => {
@@ -86,18 +88,23 @@ const readAdminToken = (source: EnvironmentSource, errors: string[]): string => 
   return token;
 };
 
-const readMetricsToken = (source: EnvironmentSource, errors: string[]): string | undefined => {
-  const token = source.METRICS_TOKEN?.trim() ?? "";
+const readOptionalSecret = (
+  source: EnvironmentSource,
+  name: string,
+  minimumLength: number,
+  errors: string[],
+): string | undefined => {
+  const secret = source[name]?.trim() ?? "";
 
-  if (token.length === 0) {
+  if (secret.length === 0) {
     return undefined;
   }
 
-  if (token.length < MINIMUM_METRICS_TOKEN_LENGTH) {
-    errors.push(`METRICS_TOKEN must have at least ${MINIMUM_METRICS_TOKEN_LENGTH} characters when set`);
+  if (secret.length < minimumLength) {
+    errors.push(`${name} must have at least ${minimumLength} characters when set`);
   }
 
-  return token;
+  return secret;
 };
 
 const isLogLevel = (value: string): value is LogLevel => LOG_LEVELS.some((level) => level === value);
@@ -129,7 +136,8 @@ export const loadEnvironment = (source: EnvironmentSource): LoadEnvironmentResul
     dispatchRedeliverySeconds: readInteger(source, DISPATCH_REDELIVERY_SECONDS_RULE, errors),
     shutdownTimeoutMs: readInteger(source, SHUTDOWN_TIMEOUT_MS_RULE, errors),
     adminToken: readAdminToken(source, errors),
-    metricsToken: readMetricsToken(source, errors),
+    metricsToken: readOptionalSecret(source, "METRICS_TOKEN", MINIMUM_METRICS_TOKEN_LENGTH, errors),
+    workerKeySecret: readOptionalSecret(source, "WORKER_KEY_SECRET", MINIMUM_WORKER_KEY_SECRET_LENGTH, errors),
     logLevel: readLogLevel(source, errors),
   };
 

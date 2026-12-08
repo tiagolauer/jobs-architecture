@@ -23,6 +23,7 @@ import type { ScheduleRepository } from "./schedules/application/schedule-reposi
 import { registerScheduleRoutes } from "./schedules/http/schedule-routes.js";
 import type { WorkerRepository } from "./workers/application/worker-repository.js";
 import { registerWorkerRoutes } from "./workers/http/worker-routes.js";
+import { registerWorkerKeyRoutes, type WorkerKeyRoutesDependencies } from "./workers/http/worker-key-routes.js";
 
 type BuildAppDependencies = Readonly<{
   projectRepository: ProjectRepository;
@@ -37,6 +38,7 @@ type BuildAppDependencies = Readonly<{
   projectApiKeyRepository?: ProjectApiKeyRepository;
   deadLetterRepository?: DeadLetterRepository;
   scheduleRepository?: ScheduleRepository;
+  workerKeys?: Omit<WorkerKeyRoutesDependencies, "projectLookup">;
   auth?: AuthConfig;
   observability?: ObservabilityConfig;
   logger?: FastifyServerOptions["logger"];
@@ -55,6 +57,7 @@ export const buildApp = ({
   projectApiKeyRepository,
   deadLetterRepository,
   scheduleRepository,
+  workerKeys,
   auth,
   observability = {},
   logger = false,
@@ -100,6 +103,9 @@ export const buildApp = ({
   }
   if (workerRepository && messageBus) {
     registerWorkerRoutes(app, { projectLookup, workerRepository, messageBus });
+  }
+  if (workerKeys) {
+    registerWorkerKeyRoutes(app, { projectLookup, ...workerKeys });
   }
   if (deadLetterRepository) {
     registerDeadLetterRoutes(app, { deadLetterRepository });

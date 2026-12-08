@@ -4,6 +4,8 @@ import {
   DEAD_LETTER_EXCHANGE,
   DEAD_LETTER_QUEUE,
   DeadLetterReason,
+  SIGNATURE_HEADER,
+  signMessageBody,
   unknownMessageEnvelopeSchema,
   type MessageAcknowledgement,
   type MessageBus,
@@ -22,6 +24,7 @@ const UNLIMITED_PREFETCH = 0;
 
 export type RabbitMqWorkerTransportConfig = Readonly<{
   url: string;
+  workerKey?: string;
   confirmTimeoutMs?: number;
   reconnectDelayMs?: number;
 }>;
@@ -85,10 +88,14 @@ export class RabbitMqWorkerTransport implements WorkerTransport {
     const activeConnection = await this.requireConnection();
 
     try {
-      activeConnection.channel.publish(EXECUTIONS_EXCHANGE, routingKey, Buffer.from(JSON.stringify(message)), {
+      const body = Buffer.from(JSON.stringify(message));
+      const { workerKey } = this.config;
+
+      activeConnection.channel.publish(EXECUTIONS_EXCHANGE, routingKey, body, {
         contentType: "application/json",
         persistent: true,
         type: message.messageType,
+        ...(workerKey === undefined ? {} : { headers: { [SIGNATURE_HEADER]: signMessageBody(workerKey, body) } }),
         ...(options?.expiresInMs === undefined ? {} : { expiration: String(options.expiresInMs) }),
       });
       await this.waitForConfirms(activeConnection);

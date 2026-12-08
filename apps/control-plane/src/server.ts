@@ -50,6 +50,8 @@ import { DispatchRedelivery } from "./executions/application/dispatch-redelivery
 import { PostgresJobEventRepository } from "./jobs/infrastructure/postgres-job-event-repository.js";
 import { SchedulerCoordinator } from "./scheduling/application/scheduler-coordinator.js";
 import { handleDeadLetter } from "./dead-letters/application/handle-dead-letter.js";
+import { createWorkerMessageAuthenticator } from "./workers/application/authenticate-worker-message.js";
+import { PostgresWorkerKeyRepository } from "./workers/infrastructure/postgres-worker-key-repository.js";
 import type { ExecutionOutcome } from "./executions/domain/execution-outcome.js";
 import type { DatabaseSession } from "./shared/database/types.js";
 import { ScheduleCoordinator } from "./schedules/application/schedule-coordinator.js";
@@ -79,6 +81,7 @@ const workerRepository = new PostgresWorkerRepository(database);
 const projectApiKeyRepository = new PostgresProjectApiKeyRepository(database);
 const deadLetterRepository = new PostgresDeadLetterRepository(database);
 const scheduleRepository = new PostgresScheduleRepository(database);
+const workerKeyRepository = new PostgresWorkerKeyRepository(database);
 const projectLookup = createProjectLookup(projectRepository);
 const messageBus = await RabbitMqMessageBus.connect({ url: environment.rabbitMqUrl });
 const dispatchRedeliveryIntervalMs = environment.dispatchRedeliverySeconds * MILLISECONDS_PER_SECOND;
@@ -179,8 +182,19 @@ const reportTerminalExecution = async (
   });
   outcomes.forEach((outcome) => metrics.observeExecutionFinished(outcome));
 };
+const authenticateWorkerMessage = createWorkerMessageAuthenticator({
+  signingSecret: environment.workerKeySecret,
+  workerKeyRepository,
+  belongsToAnotherProject: async (executionId, projectId) => {
+    const execution = await executionRepository.findById(executionId);
+    const job = execution ? await jobRepository.findByJobId(execution.jobId) : undefined;
+
+    return job !== undefined && job.projectId !== projectId;
+  },
+});
 const unsubscribeWorkerRegistrations = await messageBus.subscribe({
   queueName: "control-plane.worker-registrations",
+  authenticate: authenticateWorkerMessage.workerIdentity,
   routingKey: "project.*.worker.registered",
   parsePayload: (payload) => workerRegisteredPayloadSchema.parse(payload),
   onMessage: async (message, acknowledgement) => {
@@ -201,6 +215,7 @@ const unsubscribeWorkerRegistrations = await messageBus.subscribe({
 });
 const unsubscribeWorkerHeartbeats = await messageBus.subscribe({
   queueName: "control-plane.worker-heartbeats",
+  authenticate: authenticateWorkerMessage.workerIdentity,
   routingKey: "project.*.worker.heartbeat",
   parsePayload: (payload) => workerHeartbeatPayloadSchema.parse(payload),
   onMessage: async (message, acknowledgement) => {
@@ -221,6 +236,7 @@ const unsubscribeWorkerHeartbeats = await messageBus.subscribe({
 });
 const unsubscribeExecutionStarted = await messageBus.subscribe({
   queueName: "control-plane.execution-started",
+  authenticate: authenticateWorkerMessage.executionReport,
   routingKey: "project.*.execution.started",
   classifyError: classifyConsumerError,
   parsePayload: (payload) => executionStartedPayloadSchema.parse(payload),
@@ -256,6 +272,7 @@ const unsubscribeExecutionStarted = await messageBus.subscribe({
 });
 const unsubscribeExecutionSucceeded = await messageBus.subscribe({
   queueName: "control-plane.execution-succeeded",
+  authenticate: authenticateWorkerMessage.executionReport,
   routingKey: "project.*.execution.succeeded",
   classifyError: classifyConsumerError,
   parsePayload: (payload) => executionSucceededPayloadSchema.parse(payload),
@@ -273,6 +290,7 @@ const unsubscribeExecutionSucceeded = await messageBus.subscribe({
 });
 const unsubscribeExecutionFailed = await messageBus.subscribe({
   queueName: "control-plane.execution-failed",
+  authenticate: authenticateWorkerMessage.executionReport,
   routingKey: "project.*.execution.failed",
   classifyError: classifyConsumerError,
   parsePayload: (payload) => executionFailedPayloadSchema.parse(payload),
@@ -291,6 +309,7 @@ const unsubscribeExecutionFailed = await messageBus.subscribe({
 });
 const unsubscribeExecutionCancelled = await messageBus.subscribe({
   queueName: "control-plane.execution-cancelled",
+  authenticate: authenticateWorkerMessage.executionReport,
   routingKey: "project.*.execution.cancelled",
   classifyError: classifyConsumerError,
   parsePayload: (payload) => executionCancelledPayloadSchema.parse(payload),
@@ -328,6 +347,7 @@ const app = buildApp({
   projectApiKeyRepository,
   deadLetterRepository,
   scheduleRepository,
+  workerKeys: { signingSecret: environment.workerKeySecret, workerKeyRepository },
   auth: {
     adminToken: environment.adminToken,
     findProjectIdByApiKey: createProjectApiKeyLookup(projectApiKeyRepository),

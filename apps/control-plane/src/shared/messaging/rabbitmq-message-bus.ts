@@ -6,9 +6,15 @@ import {
   DeadLetterHeader,
   DeadLetterReason,
   isProtocolValidationError,
+  SIGNATURE_HEADER,
   unknownMessageEnvelopeSchema,
 } from "@jobs-architecture/protocol";
-import type { MessageAcknowledgement, MessageEnvelope, PublishOptions } from "@jobs-architecture/protocol";
+import type {
+  IncomingDelivery,
+  MessageAcknowledgement,
+  MessageEnvelope,
+  PublishOptions,
+} from "@jobs-architecture/protocol";
 import type { DeadLetterDelivery, DeadLetterHandler } from "./dead-letter-delivery.js";
 import type { MessageBus, Subscription } from "./message-bus.js";
 
@@ -41,6 +47,7 @@ type StoredSubscription = Readonly<{
   routingKey: string;
   parsePayload: (payload: unknown) => unknown;
   classifyError?: (error: unknown) => "discard" | "requeue";
+  authenticate?: (delivery: IncomingDelivery) => Promise<boolean>;
   onMessage: (
     message: MessageEnvelope<unknown, string>,
     acknowledgement: MessageAcknowledgement,
@@ -132,6 +139,7 @@ export class RabbitMqMessageBus implements MessageBus {
       routingKey: subscription.routingKey,
       parsePayload: subscription.parsePayload,
       classifyError: subscription.classifyError,
+      authenticate: subscription.authenticate,
       onMessage: async (message, acknowledgement) => subscription.onMessage(
         message as MessageEnvelope<TPayload, string>,
         acknowledgement,
@@ -436,6 +444,18 @@ export class RabbitMqMessageBus implements MessageBus {
     }
 
     try {
+      const authenticated = !subscription.authenticate || await subscription.authenticate({
+        routingKey: delivery.fields.routingKey,
+        content: delivery.content,
+        signature: readHeader(delivery, SIGNATURE_HEADER),
+        message,
+      });
+
+      if (!authenticated) {
+        await deadLetter(DeadLetterReason.UNAUTHENTICATED);
+        return;
+      }
+
       await subscription.onMessage(message, acknowledgement);
     } catch (error) {
       if (isProtocolValidationError(error)) {

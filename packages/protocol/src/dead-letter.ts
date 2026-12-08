@@ -4,6 +4,7 @@ export const DEAD_LETTER_QUEUE = "runner.dead-letter";
 export const DeadLetterReason = {
   INVALID_MESSAGE: "invalid_message",
   REJECTED_BY_CONSUMER: "rejected_by_consumer",
+  UNAUTHENTICATED: "unauthenticated",
 } as const;
 
 export type DeadLetterReason = (typeof DeadLetterReason)[keyof typeof DeadLetterReason];
