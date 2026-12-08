@@ -15,12 +15,13 @@ This document describes the system as implemented through Milestone 4 and the op
 | Scheduler Coordinator | Dispatches due scheduled Jobs and the pending backlog of active queues with free slots. |
 | Retry Coordinator | Creates the next attempt when a retry becomes due and its queue has a free slot. |
 | Lease Reaper | Marks Executions with expired leases as abandoned and applies the retry policy. |
+| Dispatch Redelivery | Requests a dispatched Execution again when no worker started it within the configured interval. |
 | Outbox | Commits outgoing execution and cancellation requests with domain state and publishes them later. |
 | Inbox | Deduplicates consumed integration messages in the state-change transaction. |
 | Retention Sweeper | Deletes old published Outbox rows, processed Inbox rows and events of finished Jobs. |
 | Observability | Serves readiness, Prometheus metrics read from PostgreSQL, and structured logs. |
 | RabbitMQ adapters | Route persistent protocol messages, reconnect subscriptions and dead-letter rejected deliveries. |
-| Worker runtime | Registers handlers, acknowledges accepted work, heartbeats, enforces timeouts, honours cancellation and drain, and reports results. |
+| Worker runtime | Registers handlers, asks the control plane to accept each start before running it, heartbeats, enforces timeouts, honours cancellation and drain, and reports results. |
 
 ## Execution flow
 
@@ -39,6 +40,8 @@ RabbitMQ -> Inbox -> PostgreSQL lifecycle and history
 ```
 
 A Job is dispatched immediately when its queue is active, below its concurrency limit and has no older pending Jobs. Otherwise it waits in PostgreSQL as `pending`, `scheduled` or `retrying` until a coordinator dispatches it. Retries create new Executions after the configured backoff. Heartbeats renew running leases. Expired leases become `ABANDONED` and enter the same retry decision used by failed Executions.
+
+A worker that receives a request reports `execution.started` and waits for the control plane to accept it before the handler runs. A request for a cancelled, finished or foreign Execution is rejected and dropped. A dispatched Execution that no worker starts is requested again until one does.
 
 ## Job lifecycle
 
