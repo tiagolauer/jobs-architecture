@@ -1,6 +1,7 @@
 {
   "name": "@jobs-architecture/worker",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "exports": "./dist/index.js",
   "types": "./dist/index.d.ts",

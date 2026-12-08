@@ -177,3 +177,7 @@ Integration, end-to-end and failure suites start PostgreSQL and RabbitMQ through
 - Handlers do not start while the control plane is down: a worker waits for its start to be accepted.
 - Queue settings cannot be changed through the API after creation.
 - Cancellation and timeouts are cooperative: a handler that ignores its `AbortSignal` keeps running.
+
+## License
+
+[MIT](LICENSE).

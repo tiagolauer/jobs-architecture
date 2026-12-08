@@ -1,6 +1,7 @@
 {
   "name": "@jobs-architecture/cli",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "bin": {
     "runner": "./dist/index.js"
