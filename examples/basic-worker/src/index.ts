@@ -5,6 +5,9 @@ import { createWorker } from "@jobs-architecture/worker";
 const WAIT_MS = 25;
 const projectId = process.env.PROJECT_ID ?? "prj_example";
 const queueName = process.env.QUEUE_NAME ?? "default";
+const concurrency = process.env.WORKER_CONCURRENCY === undefined
+  ? undefined
+  : Number(process.env.WORKER_CONCURRENCY);
 
 export const handlers = {
   echo: (payload: JsonValue): JsonValue => payload,
@@ -21,6 +24,7 @@ const worker = createWorker({
   projectId,
   name: "basic-worker",
   queues: [queueName],
+  concurrency,
   transport: undefined,
 });
 
