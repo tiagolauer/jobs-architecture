@@ -109,7 +109,7 @@ export class PostgresJobRepository implements JobRepository {
   ): Promise<Job | undefined> {
     const { rows } = await database.query<JobRow>(
       `UPDATE ${JOBS_TABLE}
-      SET status = $4
+      SET status = $4, next_attempt_at = NULL
       WHERE project_id = $1 AND id = $2 AND status = ANY($3::text[])
       RETURNING id, project_id, queue_id, type, payload, options, status, scheduled_at, next_attempt_at, created_at`,
       [projectId, jobId, expectedStatuses, status],

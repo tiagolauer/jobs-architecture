@@ -18,7 +18,7 @@ export const JOB_STATE_TRANSITIONS: Readonly<Record<JobStatusValue, readonly Job
     JobStatus.DEAD,
     JobStatus.CANCELLED,
   ],
-  [JobStatus.RETRYING]: [JobStatus.QUEUED],
+  [JobStatus.RETRYING]: [JobStatus.QUEUED, JobStatus.CANCELLED],
   [JobStatus.SUCCEEDED]: [],
   [JobStatus.FAILED]: [],
   [JobStatus.DEAD]: [],

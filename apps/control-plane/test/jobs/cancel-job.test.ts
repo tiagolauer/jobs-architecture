@@ -189,7 +189,20 @@ describe("cancelJob", () => {
     expect(outboxRepository.events).toHaveLength(1);
   });
 
-  it.each([JobStatus.RETRYING, JobStatus.SUCCEEDED, JobStatus.DEAD] as const)(
+  it("cancels a job that is waiting for its next attempt", async () => {
+    const jobRepository = new InMemoryJobRepository();
+    const job = {
+      ...createJobWithStatus(JobStatus.RETRYING),
+      nextAttemptAt: "2026-12-08T12:05:00.000Z",
+    } as const;
+    jobRepository.jobs.set(job.id, job);
+
+    await expect(cancelJob({ projectLookup, jobRepository, projectId: project.id, jobId: job.id }))
+      .resolves.toMatchObject({ ok: true, job: { id: job.id, status: JobStatus.CANCELLED } });
+    expect(jobRepository.cancellations).toBe(1);
+  });
+
+  it.each([JobStatus.SUCCEEDED, JobStatus.FAILED, JobStatus.DEAD] as const)(
     "rejects cancellation of a %s job",
     async (status) => {
       const jobRepository = new InMemoryJobRepository();

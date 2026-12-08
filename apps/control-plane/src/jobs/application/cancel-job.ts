@@ -115,6 +115,7 @@ const cancelDispatched = async (cancellation: DispatchedCancellation): Promise<J
   return undefined;
 };
 
+const NOT_DISPATCHED_JOB_STATUSES: readonly JobStatus[] = [JobStatus.PENDING, JobStatus.SCHEDULED, JobStatus.RETRYING];
 const DISPATCHED_JOB_STATUSES: readonly JobStatus[] = [JobStatus.QUEUED, JobStatus.RUNNING];
 const CANCELLATION_OUTCOME_STATUSES: readonly JobStatus[] = [JobStatus.CANCELLED, JobStatus.CANCELLING];
 
@@ -137,7 +138,7 @@ export const cancelJob = async ({
   const cancelledJob = await jobRepository.transitionStatus(
     projectId,
     jobId,
-    [JobStatus.PENDING, JobStatus.SCHEDULED],
+    NOT_DISPATCHED_JOB_STATUSES,
     JobStatus.CANCELLED,
   );
 
