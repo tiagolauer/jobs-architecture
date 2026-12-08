@@ -1,6 +1,6 @@
 # Execution Semantics
 
-This document records the reliability guarantees implemented through Milestone 3. PostgreSQL is the system of record, RabbitMQ is the execution transport, and delivery is at least once.
+This document records the reliability guarantees implemented through Milestone 4 and the operations hardening that followed it. PostgreSQL is the system of record, RabbitMQ is the execution transport, and delivery is at least once.
 
 > **Attention:** A handler can execute more than once. Handlers that create external side effects must be idempotent. Fencing tokens can help an external system reject stale attempts, but the platform cannot enforce fencing outside its own state.
 
@@ -15,11 +15,17 @@ This document records the reliability guarantees implemented through Milestone 3
 | Control plane restart recovery | Yes. Outbox, retry, lease, inbox, Job, and Execution state are rebuilt from PostgreSQL. |
 | Worker crash detection | Yes. Heartbeat-renewed leases expire and the reaper marks the Execution `ABANDONED`. |
 | Automatic retry | Yes. Retryable failures and abandoned Executions follow queue policy until success or `DEAD`. |
-| Backoff | Yes. Fixed and exponential strategies are supported, with a 300-second maximum delay. |
+| Backoff | Yes. Fixed and exponential strategies are supported, with a 300-second maximum delay. Each delay is shortened by up to 20% of random jitter. |
+| Scheduled dispatch | Yes. A Job with a future `scheduledAt` is persisted as `scheduled` and dispatched once after it becomes due, within the scheduler polling interval. |
+| Concurrency limit | Yes. At most `concurrency` Jobs of a queue are `queued`, `running` or `cancelling` at once; the rest wait as `pending` and are released in submission order. |
+| Pause and resume | Yes. A paused queue accepts submissions and dispatches nothing new; resume drains the backlog through the scheduler. |
+| Execution timeout | Cooperative. The worker aborts the handler's signal at the deadline and reports `TIMED_OUT`; lease expiry covers a worker that cannot run its timer. |
+| Cancellation | Immediate before dispatch. Cooperative for a running Job. Not available while a Job is `queued`. |
 | Lease | Yes. A running Execution has a renewable lease, 30 seconds by default. |
 | Heartbeat | Yes. Ready and draining workers report active Executions every 10 seconds by default; worker status becomes offline after 30 seconds without a heartbeat. |
 | Fencing tokens | Yes. Attempts expose monotonically increasing tokens within a Job. Enforcement in external systems is optional. |
-| Duplicate message tolerance | Yes for platform state. Inbox deduplication handles repeated message IDs, and equivalent terminal events are idempotent. Duplicate handler execution remains possible. |
+| Duplicate message tolerance | Yes for platform state. Inbox deduplication handles repeated message IDs inside the retention window, and equivalent terminal events are idempotent. Duplicate handler execution remains possible. |
+| Rejected message retention | Yes. A delivery a consumer rejects as invalid or permanent is copied to `runner.dead-letter` with its reason before it is acknowledged. |
 | Exactly-once execution | No. The platform uses at-least-once delivery. |
 
 ## Lifecycle and recovery
@@ -48,6 +54,18 @@ RabbitMQ -> Worker -> started + ACK
 
 A retry does not reopen the old Execution. The Retry Coordinator creates a new attempt with a new lease and a higher fencing token. PostgreSQL locking and the `(job_id, attempt)` uniqueness constraint prevent concurrent coordinators from creating the same attempt twice.
 
+## Dispatch admission
+
+Every dispatch path locks the queue row and, inside the same transaction, checks that the queue is active and that fewer than `concurrency` of its Jobs hold a slot. A Job that is not admitted stays in PostgreSQL:
+
+| State while waiting | Reason | Released by |
+| --- | --- | --- |
+| `pending` | Queue paused, queue full, or older pending Jobs ahead of it. | Scheduler Coordinator |
+| `scheduled` | `scheduledAt` is in the future, or the queue is paused. | Scheduler Coordinator |
+| `retrying` | Backoff has not elapsed, or the queue is paused or full. | Retry Coordinator |
+
+A slot is taken at dispatch and released when the Job leaves `queued`, `running` or `cancelling`. A Job waiting for a retry does not hold a slot. A freed slot is filled on the next coordinator cycle, so admission after a completion can lag by up to one second.
+
 ## Duplicate handling
 
 - The Inbox records each consumed integration `messageId` in the same transaction as its state changes. Redelivery with the same ID becomes a no-op.
@@ -73,6 +91,18 @@ The worker's local timeout and the control plane lease are independent safeguard
 
 If RabbitMQ is temporarily unavailable after the handler finishes, the running worker keeps the Execution active, continues heartbeats, and retries the same terminal report with local backoff. This pending report exists only in worker memory. If the process dies after applying the side effect and before reporting it, lease recovery can execute the handler again.
 
+### Dispatched but never started
+
+A slot is held from dispatch. If no worker consumes the queue, or a worker dead-letters the request because it cannot parse it, the Execution stays `DISPATCHED`. No lease exists yet, so the reaper does not recover it, the Job cannot be cancelled while it is `queued`, and its slot stays taken. With a concurrency of one this stops the queue. Recovery today is operational: start a worker for the queue, or republish the request from `runner.dead-letter` after fixing its cause.
+
+### Dead-letter copy -> acknowledgement
+
+A rejected delivery is published to `runner.dead-letter` and acknowledged afterwards. A crash between the two leaves a copy in the dead-letter queue and redelivers the original, which is then rejected and copied again.
+
+### Inbox retention
+
+Inbox rows are deleted after the retention window. A message redelivered later than that is processed as new. Terminal handlers are idempotent for equivalent events and record a conflict for different ones, so persisted state is preserved.
+
 ### Lease expiry and fencing
 
 Heartbeat renewal requires the current worker ID, lease ID, and fencing token. A stale worker cannot renew an old lease, but it may still reach external systems. Those systems must validate the fencing token or use their own idempotency mechanism; the platform provides the token but cannot enforce it universally.
@@ -85,3 +115,9 @@ Heartbeat renewal requires the current worker ID, lease ID, and fencing token. A
 - [ADR 014: Execution Leases](../adr/014-execution-leases.md)
 - [ADR 015: Retry Policy Owned by the Domain](../adr/015-retry-policy-owned-by-domain.md)
 - [ADR 016: Fencing Tokens](../adr/016-fencing-tokens.md)
+- [ADR 017: Scheduled Jobs and Scheduler Polling](../adr/017-scheduled-jobs-and-scheduler-polling.md)
+- [ADR 018: Cooperative Cancellation](../adr/018-cooperative-cancellation.md)
+- [ADR 019: Worker-Enforced Execution Timeouts](../adr/019-worker-enforced-execution-timeouts.md)
+- [ADR 021: Queue Concurrency Limit](../adr/021-queue-concurrency-limit.md)
+- [ADR 023: Application-Level Dead-Lettering](../adr/023-application-level-dead-lettering.md)
+- [ADR 024: Operational Data Retention](../adr/024-operational-data-retention.md)

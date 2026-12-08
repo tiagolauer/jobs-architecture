@@ -1,41 +1,60 @@
 # Distributed Job Platform Architecture Overview
 
-This document describes the system implemented through Milestone 3. The control plane remains a modular Fastify application, PostgreSQL is the system of record, RabbitMQ transports execution messages, and workers run handlers outside the control plane.
+This document describes the system as implemented through Milestone 4 and the operations hardening that followed it. The control plane is a modular Fastify application, PostgreSQL is the system of record, RabbitMQ transports execution messages, and workers run handlers outside the control plane.
 
 ## Components
 
 | Component | Responsibility |
 | --- | --- |
-| Projects | Defines the tenant boundary. |
-| Queues | Stores concurrency, timeout, retry strategy, delay, and maximum attempts. |
-| Jobs | Records submitted intent, lifecycle, retry time, and reliability history. |
+| Projects | Defines the tenant boundary and owns the project API key. |
+| Queues | Stores concurrency, timeout, retry strategy, delay, maximum attempts and the active or paused status. |
+| Jobs | Records submitted intent, schedule, lifecycle, retry time, and reliability history. |
 | Executions | Records each concrete attempt, worker, lease, fencing token, result, or error. |
 | Workers | Registers capabilities and records the last heartbeat. |
-| Outbox | Commits outgoing execution requests with domain state and publishes them later. |
+| Auth | Authenticates the admin token and project API keys and scopes each request to a project. |
+| Scheduler Coordinator | Dispatches due scheduled Jobs and the pending backlog of active queues with free slots. |
+| Retry Coordinator | Creates the next attempt when a retry becomes due and its queue has a free slot. |
+| Lease Reaper | Marks Executions with expired leases as abandoned and applies the retry policy. |
+| Outbox | Commits outgoing execution and cancellation requests with domain state and publishes them later. |
 | Inbox | Deduplicates consumed integration messages in the state-change transaction. |
-| RabbitMQ adapters | Route persistent protocol messages and reconnect subscriptions. |
-| Worker runtime | Registers handlers, acknowledges accepted work, heartbeats, drains, and reports results. |
+| Retention Sweeper | Deletes old published Outbox rows, processed Inbox rows and events of finished Jobs. |
+| Observability | Serves readiness, Prometheus metrics read from PostgreSQL, and structured logs. |
+| RabbitMQ adapters | Route persistent protocol messages, reconnect subscriptions and dead-letter rejected deliveries. |
+| Worker runtime | Registers handlers, acknowledges accepted work, heartbeats, enforces timeouts, honours cancellation and drain, and reports results. |
 
 ## Execution flow
 
 ```text
-API / CLI
+API / CLI  --(Bearer token)-->  Auth
     |
     v
-PostgreSQL: Job + Execution + Outbox
-    |
-    v
+PostgreSQL: Job (+ Execution + Outbox when the queue is active and has a free slot)
+    |                                   ^
+    |                                   |  Scheduler / Retry Coordinator
+    v                                   |  (pending, scheduled and retrying Jobs)
 Outbox Publisher -> RabbitMQ -> Worker Runtime -> User Handler
                                              |
                                              v
 RabbitMQ -> Inbox -> PostgreSQL lifecycle and history
 ```
 
-Retries create new Executions after the configured backoff. Heartbeats renew running leases. Expired leases become `ABANDONED` and enter the same retry decision used by failed Executions.
+A Job is dispatched immediately when its queue is active, below its concurrency limit and has no older pending Jobs. Otherwise it waits in PostgreSQL as `pending`, `scheduled` or `retrying` until a coordinator dispatches it. Retries create new Executions after the configured backoff. Heartbeats renew running leases. Expired leases become `ABANDONED` and enter the same retry decision used by failed Executions.
+
+## Job lifecycle
+
+```text
+scheduled --> pending --> queued --> running --> succeeded
+    |            |                     |  |
+    |            |                     |  +--> retrying --> queued (next attempt)
+    |            |                     |  +--> dead
+    +------------+--> cancelled <--- cancelling <--+
+```
+
+`queued`, `running` and `cancelling` Jobs hold one slot of their queue's concurrency. An Execution ends as `succeeded`, `failed`, `timed_out`, `abandoned` or `cancelled`.
 
 ## Module boundaries
 
-Feature modules are organized into `domain`, `application`, `http`, and `infrastructure` directories. Domain policy does not import RabbitMQ or PostgreSQL implementations. The composition root creates adapters, applies migrations, registers consumers, and starts the Outbox Publisher, Retry Coordinator, and Lease Reaper.
+Feature modules are organized into `domain`, `application`, `http`, and `infrastructure` directories. Domain policy does not import RabbitMQ or PostgreSQL implementations. The composition root validates the environment, creates adapters, applies migrations, registers consumers, starts the background coordinators and closes them in order on `SIGTERM` or `SIGINT`.
 
 ```text
 HTTP and messaging adapters
@@ -49,11 +68,23 @@ Domain policy                PostgreSQL and RabbitMQ adapters
 
 ## Persistence and delivery
 
-PostgreSQL stores Projects, Queues, Jobs, Executions, Workers, Outbox rows, Inbox rows, idempotency keys, and Job reliability events. Job dispatch writes domain state and its outgoing request atomically. RabbitMQ publication and handler side effects remain outside that database transaction.
+PostgreSQL stores Projects, API key hashes, Queues, Jobs, Executions, Workers, Outbox rows, Inbox rows, idempotency keys, and Job reliability events. Job dispatch writes domain state and its outgoing request atomically. RabbitMQ publication and handler side effects remain outside that database transaction.
 
 Delivery is at least once. Duplicate messages are tolerated without corrupting platform state, but a handler can execute more than once. External side effects require handler-level idempotency or enforcement of the supplied fencing token.
 
 See [Execution semantics](execution-semantics.md) for the exact guarantees and remaining failure windows.
+
+## Operations
+
+| Concern | Mechanism |
+| --- | --- |
+| Authentication | Admin token from the environment; one hashed API key per project. |
+| Backpressure | Per-queue concurrency enforced at dispatch; optional per-worker concurrency. |
+| Incident controls | Queue pause and resume, Job cancellation, remote worker drain. |
+| Health | `/health/live`, `/health/ready` (PostgreSQL and RabbitMQ). |
+| Metrics | `/metrics`: unfinished Jobs per queue and status, pending Outbox events and age, online workers, HTTP latency. |
+| Rejected messages | Copied to the `runner.dead-letter` queue with reason and source. |
+| Table growth | Retention Sweeper for Outbox, Inbox and Job events. Jobs and Executions are kept. |
 
 ## Decisions
 
@@ -67,3 +98,12 @@ See [Execution semantics](execution-semantics.md) for the exact guarantees and r
 - [ADR 014: Execution Leases](../adr/014-execution-leases.md)
 - [ADR 015: Retry Policy Owned by the Domain](../adr/015-retry-policy-owned-by-domain.md)
 - [ADR 016: Fencing Tokens](../adr/016-fencing-tokens.md)
+- [ADR 017: Scheduled Jobs and Scheduler Polling](../adr/017-scheduled-jobs-and-scheduler-polling.md)
+- [ADR 018: Cooperative Cancellation](../adr/018-cooperative-cancellation.md)
+- [ADR 019: Worker-Enforced Execution Timeouts](../adr/019-worker-enforced-execution-timeouts.md)
+- [ADR 020: Queue Pause and Remote Worker Drain](../adr/020-queue-pause-and-worker-drain.md)
+- [ADR 021: Queue Concurrency Limit](../adr/021-queue-concurrency-limit.md)
+- [ADR 022: Project API Keys](../adr/022-project-api-keys.md)
+- [ADR 023: Application-Level Dead-Lettering](../adr/023-application-level-dead-lettering.md)
+- [ADR 024: Operational Data Retention](../adr/024-operational-data-retention.md)
+- [ADR 025: State-Derived Observability](../adr/025-state-derived-observability.md)

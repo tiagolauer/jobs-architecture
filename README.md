@@ -1,0 +1,175 @@
+# Jobs Architecture
+
+A distributed job platform built to make its reliability trade-offs explicit. A control plane accepts jobs over HTTP and keeps all state in PostgreSQL, RabbitMQ carries execution requests, and workers run handlers in their own processes.
+
+Delivery is **at least once**. The platform keeps its own state consistent under duplicates, crashes and broker outages, but a handler can run more than once. [Execution semantics](docs/architecture/execution-semantics.md) lists every guarantee and every remaining failure window.
+
+## What it does
+
+- Submits immediate or scheduled jobs, with idempotency keys.
+- Retries with fixed or exponential backoff and jitter, up to a per-queue or per-job attempt limit.
+- Detects crashed workers through heartbeat-renewed leases and retries their work with a higher fencing token.
+- Enforces a per-queue concurrency limit, execution timeouts and cooperative cancellation.
+- Lets operators pause and resume queues and drain workers.
+- Authenticates every API call with an admin token or a per-project API key.
+- Exposes health probes and Prometheus metrics, dead-letters rejected messages and trims operational tables.
+
+## Repository layout
+
+| Path | Contents |
+| --- | --- |
+| `apps/control-plane` | Fastify API, dispatch, scheduler, retry coordinator, lease reaper, outbox publisher, retention sweeper. |
+| `packages/protocol` | Message envelopes, schemas and routing contracts shared by both sides. |
+| `packages/worker` | Worker SDK: handler registration, heartbeats, timeouts, cancellation, drain. |
+| `packages/cli` | `runner`, a command line client for the API. |
+| `packages/testing` | Testcontainers helpers for PostgreSQL and RabbitMQ. |
+| `examples/basic-worker` | A runnable worker with three demo handlers. |
+| `tests/e2e`, `tests/failures` | End-to-end and failure-injection suites. |
+| `docs` | [Architecture overview](docs/architecture/overview.md), [execution semantics](docs/architecture/execution-semantics.md) and [decision records](docs/adr). |
+
+## Quick start
+
+Requirements: Node.js 24, pnpm 10 and Docker. Commands use PowerShell syntax.
+
+```powershell
+pnpm install
+pnpm build
+docker compose -f infra/docker/compose.yaml up -d
+```
+
+Start the control plane. `ADMIN_TOKEN` must have at least 32 characters:
+
+```powershell
+$env:DATABASE_URL = "postgres://postgres:postgres@localhost:5432/control_plane"
+$env:RABBITMQ_URL = "amqp://guest:guest@localhost:5672"
+$env:ADMIN_TOKEN = node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"
+node apps/control-plane/dist/server.js
+```
+
+In a second terminal, create a project and a queue. Creating a project prints its API key once; the server stores only a hash of it.
+
+```powershell
+$env:RUNNER_ADMIN_TOKEN = "<the ADMIN_TOKEN value>"
+node packages/cli/dist/index.js projects create demo
+$env:RUNNER_API_KEY = "<the printed API key>"
+$env:PROJECT_ID = "<the printed project ID>"
+node packages/cli/dist/index.js queues create default --project $env:PROJECT_ID --concurrency 2
+```
+
+Start the example worker in a third terminal:
+
+```powershell
+$env:PROJECT_ID = "<the project ID>"
+$env:QUEUE_NAME = "default"
+$env:RABBITMQ_URL = "amqp://guest:guest@localhost:5672"
+pnpm --filter @jobs-architecture/basic-worker build
+pnpm --filter @jobs-architecture/basic-worker start
+```
+
+Submit and inspect a job:
+
+```powershell
+node packages/cli/dist/index.js jobs submit demo.echo --project $env:PROJECT_ID --queue default --data '{"message":"hello"}'
+node packages/cli/dist/index.js jobs get <jobId> --project $env:PROJECT_ID
+node packages/cli/dist/index.js jobs list --project $env:PROJECT_ID --status succeeded
+```
+
+To run the control plane in a container instead, set `ADMIN_TOKEN` and use the `app` profile:
+
+```powershell
+docker compose -f infra/docker/compose.yaml --profile app up -d --build
+```
+
+## Configuration
+
+### Control plane
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `DATABASE_URL` | required | PostgreSQL connection string. Migrations run at startup. |
+| `RABBITMQ_URL` | required | RabbitMQ connection string. |
+| `ADMIN_TOKEN` | required | Bearer token for administrative access. At least 32 characters. |
+| `PORT` | `3000` | HTTP port. |
+| `LOG_LEVEL` | `info` | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent`. |
+| `RETENTION_DAYS` | `7` | Age after which published outbox rows, processed inbox rows and events of finished jobs are deleted. `0` disables the sweeper. |
+| `SHUTDOWN_TIMEOUT_MS` | `30000` | Time allowed for a graceful shutdown before the process exits with an error. |
+
+Invalid configuration stops the process at startup with every problem listed.
+
+### CLI
+
+| Variable | Purpose |
+| --- | --- |
+| `RUNNER_API_URL` | Control plane URL. Defaults to `http://localhost:3000`. |
+| `RUNNER_ADMIN_TOKEN` | Used for `projects create` and `projects list`, and for project commands when no API key is set. |
+| `RUNNER_API_KEY` | Project API key used for every project-scoped command. |
+
+Run `runner` without arguments for the full command list.
+
+### Worker
+
+`createWorker` reads `RABBITMQ_URL` unless a transport is injected. `concurrency` bounds the handlers one process runs at a time; without it the process runs every delivery it receives and relies on the queue limit. The example worker reads it from `WORKER_CONCURRENCY`.
+
+## HTTP API
+
+All `/api` routes require `Authorization: Bearer <token>`. The admin token can call everything. A project API key can call only routes under its own project.
+
+| Method and path | Purpose |
+| --- | --- |
+| `POST /api/v1/projects` | Create a project and return its API key. Admin only. |
+| `GET /api/v1/projects` | List projects. Admin only. |
+| `GET /api/v1/projects/:projectId` | Get a project. |
+| `POST /api/v1/projects/:projectId/api-key` | Replace the project API key. The previous key stops working. |
+| `POST`, `GET /api/v1/projects/:projectId/queues` | Create or list queues. |
+| `GET /api/v1/projects/:projectId/queues/:queueId` | Get a queue. |
+| `POST /api/v1/projects/:projectId/queues/:queueId/pause`, `/resume` | Stop or restart dispatch for a queue. |
+| `POST /api/v1/projects/:projectId/jobs` | Submit a job. Accepts `scheduledAt`, `options.maxAttempts`, `options.timeoutMs` and an `Idempotency-Key` header. |
+| `GET /api/v1/projects/:projectId/jobs` | List jobs, newest first. Filters: `status`, `queue`. Pagination: `limit` (1 to 200, default 50) and `cursor`. |
+| `GET /api/v1/projects/:projectId/jobs/:jobId` | Get a job. |
+| `POST /api/v1/projects/:projectId/jobs/:jobId/cancel` | Cancel a pending or scheduled job, or request cancellation of a running one. |
+| `GET /api/v1/projects/:projectId/jobs/:jobId/executions` | List the attempts of a job. |
+| `GET /api/v1/projects/:projectId/executions/:executionId` | Get one attempt. |
+| `GET /api/v1/projects/:projectId/workers` | List workers. Filter: `status` (`online`, `offline`). |
+| `GET /api/v1/projects/:projectId/workers/:workerId` | Get a worker. |
+| `POST /api/v1/projects/:projectId/workers/:workerId/drain` | Ask a worker to finish its active work and stop. |
+
+Errors share one shape: `{ "error": { "code", "message", "requestId" } }`.
+
+## Operations
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /health/live` | The process is up. |
+| `GET /health/ready` | PostgreSQL and RabbitMQ are reachable. Answers `503` with a per-dependency report otherwise. |
+| `GET /metrics` | Prometheus metrics. |
+
+The probes and `/metrics` are not authenticated. Keep the port on a private network.
+
+Metrics worth alerting on:
+
+- `runner_jobs{project_id,queue,status}`: unfinished jobs. A growing `pending` series means a queue is paused, saturated or has no workers.
+- `runner_outbox_pending_events` and `runner_outbox_oldest_pending_age_seconds`: dispatch is not reaching the broker.
+- `runner_workers_online`: workers with a heartbeat in the last 30 seconds.
+- `runner_http_request_duration_seconds`: API latency by route and status.
+
+Messages a consumer rejects are copied to the RabbitMQ queue `runner.dead-letter` with their reason and source queue. Nothing consumes that queue; monitor its depth and give it a length or TTL policy in production.
+
+Jobs and executions are never deleted. The retention sweeper only trims the outbox, the inbox and events of finished jobs.
+
+## Development
+
+```powershell
+pnpm typecheck
+pnpm test            # unit, architecture and integration tests
+pnpm test:e2e        # builds, then runs tests/e2e, including the real server process
+pnpm test:failures   # worker crash, broker outage, control plane restart, duplicates
+```
+
+Integration, end-to-end and failure suites start PostgreSQL and RabbitMQ through Testcontainers and are skipped when Docker is not running.
+
+## Known limits
+
+- Workers authenticate only with their RabbitMQ credentials. Isolation between projects on the worker side depends on broker permissions.
+- A `queued` job cannot be cancelled until a worker starts it, and an execution that no worker ever starts holds its concurrency slot.
+- Queue settings cannot be changed through the API after creation.
+- Cancellation and timeouts are cooperative: a handler that ignores its `AbortSignal` keeps running.
