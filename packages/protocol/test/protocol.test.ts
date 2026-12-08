@@ -6,6 +6,8 @@ import {
   executionCancelRequestedSchema,
   executionFailedSchema,
   executionRequestedSchema,
+  executionStartDecidedSchema,
+  executionStartDecisionRoutingKey,
   executionStartedSchema,
   parseProtocolMessage,
   workerHeartbeatSchema,
@@ -108,7 +110,7 @@ describe("worker protocol", () => {
     });
   });
 
-  it("validates execution.started messages with the execution and job identity", () => {
+  it("validates execution.started messages with the execution, job and project identity", () => {
     const message = {
       messageId: "msg_002",
       messageType: "execution.started",
@@ -118,12 +120,41 @@ describe("worker protocol", () => {
       payload: {
         executionId: "exe_001",
         jobId: "job_001",
+        projectId: "prj_001",
         workerId: "wrk_001",
         startedAt: "2026-08-15T12:00:00.000Z",
       },
     };
 
     expect(executionStartedSchema.parse(message)).toEqual(message);
+    expect(executionStartedSchema.safeParse({
+      ...message,
+      payload: { ...message.payload, projectId: undefined },
+    }).success).toBe(false);
+  });
+
+  it("validates execution.start.decided messages and addresses them to one worker", () => {
+    const message = {
+      messageId: "msg_003",
+      messageType: "execution.start.decided",
+      version: 1,
+      occurredAt: "2026-08-15T12:00:00.000Z",
+      correlationId: "job_001",
+      payload: {
+        executionId: "exe_001",
+        jobId: "job_001",
+        workerId: "wrk_001",
+        decision: "rejected",
+      },
+    };
+
+    expect(parseProtocolMessage(message)).toMatchObject({ success: true, data: message });
+    expect(executionStartDecidedSchema.safeParse({
+      ...message,
+      payload: { ...message.payload, decision: "maybe" },
+    }).success).toBe(false);
+    expect(executionStartDecisionRoutingKey("prj_001", "wrk_001"))
+      .toBe("project.prj_001.worker.wrk_001.execution.start.decided");
   });
 
   it("validates execution.failed messages with only safe error fields", () => {

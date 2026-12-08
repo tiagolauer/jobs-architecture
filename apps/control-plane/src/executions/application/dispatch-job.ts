@@ -1,6 +1,5 @@
 import type { JobRepository } from "../../jobs/application/job-repository.js";
 import type { DatabaseSession } from "../../shared/database/types.js";
-import { assertExecutionTimeoutMs } from "../../shared/execution-timeout.js";
 import type { JobEventRepository } from "../../jobs/application/job-event-repository.js";
 import type { Job } from "../../jobs/domain/job.js";
 import { createJobEvent, JobEventType } from "../../jobs/domain/job-event.js";
@@ -8,11 +7,11 @@ import { transitionJob } from "../../jobs/domain/job-state-machine.js";
 import { JobStatus } from "../../jobs/domain/job-status.js";
 import type { OutboxRepository } from "../../shared/outbox/application/outbox-repository.js";
 import type { OutboxService } from "../../shared/outbox/application/outbox-service.js";
-import { createOutboxEvent } from "../../shared/outbox/domain/outbox-event.js";
 import { createExecution } from "../domain/execution.js";
 import { transitionExecution } from "../domain/execution-state-machine.js";
 import { ExecutionStatus } from "../domain/execution-status.js";
 import type { ExecutionRepository } from "./execution-repository.js";
+import { createExecutionRequestedEvent } from "./execution-request.js";
 import type { QueueRepository } from "../../queues/application/queue-repository.js";
 import { QueueStatus } from "../../queues/domain/queue-status.js";
 import { hasQueueCapacity, type Queue } from "../../queues/domain/queue.js";
@@ -51,8 +50,6 @@ export const prepareExecutionDispatch = ({
   timeoutMs,
   attempt = 1,
 }: PrepareExecutionDispatchInput) => {
-  const executionTimeoutMs = job.options.timeoutMs ?? timeoutMs;
-  assertExecutionTimeoutMs(executionTimeoutMs);
   const execution = createExecution({ jobId: job.id, attempt });
   const queuedJob = {
     ...job,
@@ -63,30 +60,7 @@ export const prepareExecutionDispatch = ({
     ...execution,
     status: transitionExecution(execution.status, ExecutionStatus.DISPATCHED),
   } as const;
-  const event = createOutboxEvent({
-    eventType: "execution.requested",
-    aggregateType: "execution",
-    aggregateId: execution.id,
-    projectId: job.projectId,
-    payload: {
-      messageId: execution.id,
-      messageType: "execution.requested",
-      version: 1,
-      occurredAt: new Date().toISOString(),
-      correlationId: job.id,
-      payload: {
-        executionId: execution.id,
-        jobId: job.id,
-        jobType: job.type,
-        queue: queueName,
-        attempt: execution.attempt,
-        timeoutMs: executionTimeoutMs,
-        leaseId: execution.leaseId,
-        fencingToken: execution.fencingToken,
-        payload: job.payload,
-      },
-    },
-  });
+  const event = createExecutionRequestedEvent({ job, execution, queueName, timeoutMs });
   const jobEvent = createJobEvent({
     projectId: job.projectId,
     jobId: job.id,

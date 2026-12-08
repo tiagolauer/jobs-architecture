@@ -10,6 +10,7 @@ export type MessageType =
   | "execution.cancel.requested"
   | "execution.cancelled"
   | "execution.started"
+  | "execution.start.decided"
   | "execution.succeeded"
   | "execution.failed"
   | "worker.registered"
@@ -51,8 +52,23 @@ export type ExecutionCancelledPayload = Readonly<{
 export type ExecutionStartedPayload = Readonly<{
   executionId: string;
   jobId: string;
+  projectId: string;
   workerId: string;
   startedAt: string;
+}>;
+
+export const ExecutionStartDecision = {
+  ACCEPTED: "accepted",
+  REJECTED: "rejected",
+} as const;
+
+export type ExecutionStartDecision = (typeof ExecutionStartDecision)[keyof typeof ExecutionStartDecision];
+
+export type ExecutionStartDecidedPayload = Readonly<{
+  executionId: string;
+  jobId: string;
+  workerId: string;
+  decision: ExecutionStartDecision;
 }>;
 
 export type ExecutionSucceededPayload = Readonly<{

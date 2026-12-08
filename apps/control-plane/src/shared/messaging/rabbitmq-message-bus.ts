@@ -7,7 +7,7 @@ import {
   isProtocolValidationError,
   unknownMessageEnvelopeSchema,
 } from "@jobs-architecture/protocol";
-import type { MessageAcknowledgement, MessageEnvelope } from "@jobs-architecture/protocol";
+import type { MessageAcknowledgement, MessageEnvelope, PublishOptions } from "@jobs-architecture/protocol";
 import type { MessageBus, Subscription } from "./message-bus.js";
 
 export const EXECUTIONS_EXCHANGE = "runner.executions";
@@ -16,11 +16,13 @@ const DEAD_LETTER_EXCHANGE_TYPE = "fanout";
 const DEFAULT_CONFIRM_TIMEOUT_MS = 10_000;
 const CONNECTION_CLOSE_TIMEOUT_MS = 5_000;
 const DEFAULT_RECONNECT_DELAY_MS = 100;
+const DEFAULT_REQUEUE_DELAY_MS = 1_000;
 
 export type RabbitMqConfig = Readonly<{
   url: string;
   confirmTimeoutMs?: number;
   reconnectDelayMs?: number;
+  requeueDelayMs?: number;
 }>;
 
 type RabbitMqConnection = {
@@ -69,7 +71,11 @@ export class RabbitMqMessageBus implements MessageBus {
     return messageBus;
   }
 
-  async publish<TPayload>(routingKey: string, message: MessageEnvelope<TPayload, string>): Promise<void> {
+  async publish<TPayload>(
+    routingKey: string,
+    message: MessageEnvelope<TPayload, string>,
+    options?: PublishOptions,
+  ): Promise<void> {
     const activeConnection = await this.requireConnection();
 
     try {
@@ -81,6 +87,7 @@ export class RabbitMqMessageBus implements MessageBus {
           contentType: "application/json",
           persistent: true,
           type: message.messageType,
+          ...(options?.expiresInMs === undefined ? {} : { expiration: String(options.expiresInMs) }),
         },
       );
       await this.waitForConfirms(activeConnection);
@@ -377,8 +384,19 @@ export class RabbitMqMessageBus implements MessageBus {
         return;
       }
 
+      await this.waitBeforeRequeue();
       requeue();
     }
+  }
+
+  private waitBeforeRequeue(): Promise<void> {
+    const delayMs = this.config.requeueDelayMs ?? DEFAULT_REQUEUE_DELAY_MS;
+
+    return delayMs > 0
+      ? new Promise((resolve) => {
+        setTimeout(resolve, delayMs).unref();
+      })
+      : Promise.resolve();
   }
 
   private async deadLetter(

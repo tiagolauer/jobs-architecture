@@ -19,8 +19,16 @@ export type Subscription<TPayload = unknown> = Readonly<{
   onMessage: (message: MessageEnvelope<TPayload, string>, acknowledgement: MessageAcknowledgement) => Promise<void>;
 }>;
 
+export type PublishOptions = Readonly<{
+  expiresInMs?: number;
+}>;
+
 export interface MessageBus {
-  publish<TPayload>(routingKey: string, message: MessageEnvelope<TPayload, string>): Promise<void>;
+  publish<TPayload>(
+    routingKey: string,
+    message: MessageEnvelope<TPayload, string>,
+    options?: PublishOptions,
+  ): Promise<void>;
   subscribe<TPayload>(subscription: Subscription<TPayload>): Promise<() => Promise<void>>;
   close(): Promise<void>;
 }

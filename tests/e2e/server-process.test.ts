@@ -11,6 +11,8 @@ const POLL_INTERVAL_MS = 100;
 const POLL_TIMEOUT_MS = 60_000;
 const HANDLER_DURATION_MS = 300;
 const SUBMITTED_JOBS = 3;
+const DISPATCH_REDELIVERY_SECONDS = 2;
+const UNBOUND_QUEUE = "late";
 const ADMIN_TOKEN = "e2e-admin-token-0123456789abcdef0123";
 const SERVER_ENTRY = fileURLToPath(new URL("../../apps/control-plane/dist/server.js", import.meta.url));
 const describeDocker = isDockerAvailable() ? describe : describe.skip;
@@ -50,7 +52,7 @@ const findFreePort = (): Promise<number> => new Promise((resolve, reject) => {
 });
 
 describeDocker("control plane process (requires Docker and a built server)", () => {
-  it("authenticates, enforces queue concurrency, cancels queued work, exposes operations and stops on SIGTERM", async () => {
+  it("authenticates, redelivers a dropped request, enforces queue concurrency, cancels queued work and stops on SIGTERM", async () => {
     if (!existsSync(SERVER_ENTRY)) {
       throw new Error("apps/control-plane/dist/server.js is missing. Run pnpm build before this test.");
     }
@@ -67,6 +69,7 @@ describeDocker("control plane process (requires Docker and a built server)", () 
         PORT: String(port),
         ADMIN_TOKEN,
         LOG_LEVEL: "warn",
+        DISPATCH_REDELIVERY_SECONDS: String(DISPATCH_REDELIVERY_SECONDS),
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -125,14 +128,35 @@ describeDocker("control plane process (requires Docker and a built server)", () 
         retryPolicy: { strategy: "fixed", baseDelayMs: 0 },
         enabled: true,
       });
+      const unboundQueue = await request<{ id: string }>("POST", `${projectPath}/queues`, apiKey, {
+        name: UNBOUND_QUEUE,
+        concurrency: 1,
+        maxAttempts: 1,
+        timeoutMs: 30_000,
+        retryPolicy: { strategy: "fixed", baseDelayMs: 0 },
+        enabled: true,
+      });
       expect(anonymous.status).toBe(401);
       expect(project.status).toBe(201);
       expect(queue.status).toBe(201);
+      expect(unboundQueue.status).toBe(201);
+
+      const dropped = await request<{ id: string; status: string }>("POST", `${projectPath}/jobs`, apiKey, {
+        type: "demo.slow",
+        queue: UNBOUND_QUEUE,
+        payload: { index: -1 },
+      });
+      expect(dropped.body.status).toBe("queued");
+      await waitFor(async () => {
+        const metrics = await request<string>("GET", "/metrics");
+
+        return metrics.body.includes("runner_outbox_pending_events 0") ? metrics : undefined;
+      }, "the first request to be published before any worker bound its queue");
 
       worker = createWorker({
         projectId: project.body.id,
         name: "server-process-worker",
-        queues: ["default"],
+        queues: ["default", UNBOUND_QUEUE],
         transport: new RabbitMqWorkerTransport({ url: rabbitMq.connectionString }),
         heartbeatIntervalMs: 500,
         gracePeriodMs: 5_000,
@@ -146,6 +170,11 @@ describeDocker("control plane process (requires Docker and a built server)", () 
         return payload;
       });
       await worker.start();
+      await waitFor(async () => {
+        const job = await request<{ status: string }>("GET", `${projectPath}/jobs/${dropped.body.id}`, apiKey);
+
+        return job.body.status === "succeeded" ? job : undefined;
+      }, "the dropped request to be delivered again and succeed");
 
       const submissions = await Promise.all(Array.from({ length: SUBMITTED_JOBS }, (_, index) =>
         request<{ id: string; status: string }>("POST", `${projectPath}/jobs`, apiKey, {
@@ -164,7 +193,7 @@ describeDocker("control plane process (requires Docker and a built server)", () 
           apiKey,
         );
 
-        return jobs.body.items.length === SUBMITTED_JOBS ? jobs : undefined;
+        return jobs.body.items.length === SUBMITTED_JOBS + 1 ? jobs : undefined;
       }, "all jobs to succeed");
       expect(maxRunning).toBe(1);
 
@@ -215,7 +244,7 @@ describeDocker("control plane process (requires Docker and a built server)", () 
         return job.body.status === "queued" ? job : undefined;
       }, "the freed slot to admit the waiting job");
 
-      let staleRunAborted = false;
+      let heldHandlerCalls = 0;
       worker = createWorker({
         projectId: project.body.id,
         name: "server-process-worker",
@@ -225,16 +254,8 @@ describeDocker("control plane process (requires Docker and a built server)", () 
         gracePeriodMs: 5_000,
       });
       worker.handle("demo.slow", async (payload) => payload);
-      worker.handle("demo.held", async (_payload, context) => {
-        await new Promise<void>((resolve) => {
-          if (context.signal.aborted) {
-            resolve();
-            return;
-          }
-          context.signal.addEventListener("abort", () => resolve(), { once: true });
-        });
-        staleRunAborted = true;
-        context.throwIfCancelled();
+      worker.handle("demo.held", async () => {
+        heldHandlerCalls += 1;
 
         return null;
       });
@@ -245,18 +266,18 @@ describeDocker("control plane process (requires Docker and a built server)", () 
 
         return job.body.status === "succeeded" ? job : undefined;
       }, "the waiting job to succeed");
-      await waitFor(async () => (staleRunAborted ? true : undefined), "the stale run to be aborted");
+      await worker.shutdown();
+      worker = undefined;
       const cancelledJob = await request<{ status: string }>("GET", `${projectPath}/jobs/${stuck.body.id}`, apiKey);
       const cancelledExecutions = await request<readonly { status: string; workerId: string | null }[]>(
         "GET",
         `${projectPath}/jobs/${stuck.body.id}/executions`,
         apiKey,
       );
+      expect(heldHandlerCalls).toBe(0);
       expect(cancelledJob.body.status).toBe("cancelled");
       expect(cancelledExecutions.body).toEqual([expect.objectContaining({ status: "cancelled", workerId: null })]);
 
-      await worker.shutdown();
-      worker = undefined;
       server.kill("SIGTERM");
       const exitCode = await exited;
 

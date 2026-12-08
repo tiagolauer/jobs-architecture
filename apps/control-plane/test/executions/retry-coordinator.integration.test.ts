@@ -284,7 +284,7 @@ describeDocker("RetryCoordinator", () => {
       version: 1,
       occurredAt: startedAt,
       correlationId: job.id,
-      payload: { executionId: secondExecution.id, jobId: job.id, workerId: "wrk_2", startedAt },
+      payload: { executionId: secondExecution.id, jobId: job.id, projectId: job.projectId, workerId: "wrk_2", startedAt },
     };
     await outboxService.transaction((transaction) => handleExecutionStarted({
       executionRepository,
@@ -329,7 +329,13 @@ describeDocker("RetryCoordinator", () => {
         ...started,
         messageId: "msg_started_3",
         occurredAt: thirdStartedAt,
-        payload: { executionId: thirdExecution.id, jobId: job.id, workerId: "wrk_3", startedAt: thirdStartedAt },
+        payload: {
+          executionId: thirdExecution.id,
+          jobId: job.id,
+          projectId: job.projectId,
+          workerId: "wrk_3",
+          startedAt: thirdStartedAt,
+        },
       },
       database: transaction,
     }));

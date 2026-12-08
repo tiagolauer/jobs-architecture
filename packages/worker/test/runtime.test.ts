@@ -2,11 +2,17 @@ import { describe, expect, it, vi } from "vitest";
 import type {
   ExecutionCancelRequestedPayload,
   ExecutionRequestedPayload,
+  ExecutionStartDecidedPayload,
+  ExecutionStartedPayload,
   MessageAcknowledgement,
   MessageEnvelope,
   Subscription,
 } from "@jobs-architecture/protocol";
-import { DEFAULT_EXECUTION_TIMEOUT_MS, workerRegisteredPayloadSchema } from "@jobs-architecture/protocol";
+import {
+  DEFAULT_EXECUTION_TIMEOUT_MS,
+  ExecutionStartDecision,
+  workerRegisteredPayloadSchema,
+} from "@jobs-architecture/protocol";
 import { UNSUPPORTED_JOB_TYPE } from "../src/handler-registry.js";
 import { NonRetryableError } from "../src/index.js";
 import type { WorkerTransport } from "../src/transport.js";
@@ -22,6 +28,7 @@ class InMemoryWorkerTransport implements WorkerTransport {
   readonly subscribed: Subscription<unknown>[] = [];
   readonly unsubscribedRoutingKeys: string[] = [];
   executionStartedPublishGate: Readonly<{ entered: () => void; release: Promise<void> }> | undefined;
+  startDecision: ExecutionStartDecision | undefined = ExecutionStartDecision.ACCEPTED;
   private readonly subscriptions = new Map<string, Subscription<unknown>>();
 
   constructor(private terminalFailuresRemaining = 0) {}
@@ -48,6 +55,43 @@ class InMemoryWorkerTransport implements WorkerTransport {
       throw new Error("RabbitMQ unavailable");
     }
     this.published.push({ routingKey, message });
+    if (message.messageType === "execution.started" && this.startDecision) {
+      const { executionId, jobId, workerId } = message.payload as ExecutionStartedPayload;
+      await this.deliverStartDecision({ executionId, jobId, workerId, decision: this.startDecision });
+    }
+  }
+
+  async deliverStartDecision(
+    payload: unknown,
+    messageType = "execution.start.decided",
+  ): Promise<readonly string[]> {
+    const subscription = [...this.subscriptions.values()]
+      .find(({ routingKey }) => routingKey.endsWith(".execution.start.decided"));
+
+    if (!subscription) {
+      throw new Error("Worker is not subscribed to start decisions");
+    }
+
+    const settlements: string[] = [];
+    const acknowledgement: MessageAcknowledgement = {
+      ack: () => settlements.push("ack"),
+      nack: () => settlements.push("nack"),
+    };
+
+    try {
+      await subscription.onMessage({
+        messageId: "msg_start_decided_001",
+        messageType,
+        version: 1,
+        occurredAt: "2026-08-15T12:00:00.500Z",
+        correlationId: "job_001",
+        payload: subscription.parsePayload(payload),
+      }, acknowledgement);
+    } catch {
+      acknowledgement.nack();
+    }
+
+    return settlements;
   }
 
   async subscribe<TPayload>(subscription: Subscription<TPayload>): Promise<() => Promise<void>> {
@@ -530,19 +574,17 @@ describe("worker runtime", () => {
     )).toBe(false);
   });
 
-  it("aborts every concurrent duplicate handler for the same execution", async () => {
+  it("drops a duplicate delivery of an execution that is already active", async () => {
     const transport = new InMemoryWorkerTransport();
-    let startedCount = 0;
-    let resolveAllStarted: (() => void) | undefined;
-    let releaseFirstHandler: (() => void) | undefined;
-    const allStarted = new Promise<void>((resolve) => {
-      resolveAllStarted = resolve;
+    let handlerCalls = 0;
+    let resolveHandlerStarted: (() => void) | undefined;
+    let releaseHandler: (() => void) | undefined;
+    const handlerStarted = new Promise<void>((resolve) => {
+      resolveHandlerStarted = resolve;
     });
-    const firstHandlerReleased = new Promise<void>((resolve) => {
-      releaseFirstHandler = resolve;
+    const handlerReleased = new Promise<void>((resolve) => {
+      releaseHandler = resolve;
     });
-    const signals: AbortSignal[] = [];
-    const observedAborts: boolean[] = [];
     const worker = createWorker({
       projectId: "prj_example",
       name: "email-worker",
@@ -550,53 +592,149 @@ describe("worker runtime", () => {
       transport,
     });
 
-    worker.handle("email.send", async (_, context) => {
-      const handlerIndex = startedCount;
-      signals.push(context.signal);
-      startedCount += 1;
-      if (startedCount === 3) {
-        resolveAllStarted?.();
-      }
-      if (handlerIndex === 0) {
-        await firstHandlerReleased;
-      } else {
-        await new Promise<void>((resolve) => context.signal.addEventListener("abort", () => resolve(), { once: true }));
-      }
-      observedAborts.push(context.signal.aborted);
+    worker.handle("email.send", async () => {
+      handlerCalls += 1;
+      resolveHandlerStarted?.();
+      await handlerReleased;
       return null;
     });
     await worker.start();
     const firstDelivery = transport.deliver(requestedExecution);
-    const secondDelivery = transport.deliver(requestedExecution);
-    const thirdDelivery = transport.deliver(requestedExecution);
 
     try {
-      await allStarted;
-      releaseFirstHandler?.();
-      await firstDelivery;
-      const workerId = workerRegisteredPayloadSchema.parse(transport.published[0]?.message.payload).workerId;
+      await handlerStarted;
+      await transport.deliver(requestedExecution);
 
-      await transport.deliverCancellation({
-        executionId: requestedExecution.executionId,
-        jobId: requestedExecution.jobId,
-        workerId,
-        reason: "user_requested",
-      } satisfies ExecutionCancelRequestedPayload);
-
-      expect(startedCount).toBe(3);
-      expect(signals).toHaveLength(3);
-      expect(signals[0]?.aborted).toBe(false);
-      expect(signals.slice(1).every(({ aborted }) => aborted)).toBe(true);
+      expect(transport.acknowledgements).toEqual(["ack", "ack"]);
+      expect(transport.published.filter(({ message }) => message.messageType === "execution.started")).toHaveLength(1);
     } finally {
-      releaseFirstHandler?.();
-      await Promise.all([firstDelivery, secondDelivery, thirdDelivery]);
+      releaseHandler?.();
+      await firstDelivery;
       await worker.shutdown();
     }
 
-    expect(observedAborts).toHaveLength(3);
+    expect(handlerCalls).toBe(1);
     expect(transport.published.filter(({ message }) => message.messageType === "execution.succeeded")).toHaveLength(1);
-    expect(transport.published.filter(({ message }) => message.messageType === "execution.cancelled")).toHaveLength(2);
-    expect(transport.published.some(({ message }) => message.messageType === "execution.failed")).toBe(false);
+  });
+
+  it("acknowledges a rejected start without running the handler or reporting an outcome", async () => {
+    const transport = new InMemoryWorkerTransport();
+    transport.startDecision = ExecutionStartDecision.REJECTED;
+    let handlerCalls = 0;
+    const worker = createWorker({
+      projectId: "prj_example",
+      name: "email-worker",
+      queues: ["emails"],
+      transport,
+    });
+
+    worker.handle("email.send", async () => {
+      handlerCalls += 1;
+      return null;
+    });
+    await worker.start();
+    await transport.deliver(requestedExecution);
+    await worker.shutdown();
+
+    expect(handlerCalls).toBe(0);
+    expect(transport.acknowledgements).toEqual(["ack"]);
+    expect(transport.published.map(({ message }) => message.messageType)).toEqual([
+      "worker.registered",
+      "execution.started",
+    ]);
+  });
+
+  it("repeats the same execution.started until the control plane answers and only then runs the handler", async () => {
+    vi.useFakeTimers();
+    const transport = new InMemoryWorkerTransport();
+    transport.startDecision = undefined;
+    let handlerCalls = 0;
+    const worker = createWorker({
+      projectId: "prj_example",
+      name: "email-worker",
+      queues: ["emails"],
+      transport,
+      startDecisionTimeoutMs: 2_000,
+    });
+
+    try {
+      worker.handle("email.send", async () => {
+        handlerCalls += 1;
+        return null;
+      });
+      await worker.start();
+      const delivery = transport.deliver(requestedExecution);
+      await vi.advanceTimersByTimeAsync(4_500);
+      const startedReports = transport.published
+        .filter(({ message }) => message.messageType === "execution.started")
+        .map(({ message }) => message);
+      const workerId = workerRegisteredPayloadSchema.parse(transport.published[0]?.message.payload).workerId;
+
+      expect(startedReports).toHaveLength(3);
+      expect(new Set(startedReports.map(({ messageId }) => messageId)).size).toBe(3);
+      expect(new Set(startedReports.map(({ payload }) => JSON.stringify(payload))).size).toBe(1);
+      expect(startedReports[0]?.payload).toMatchObject({ projectId: "prj_example", workerId });
+      expect(handlerCalls).toBe(0);
+      expect(transport.acknowledgements).toEqual([]);
+
+      const decision = {
+        executionId: requestedExecution.executionId,
+        jobId: requestedExecution.jobId,
+        workerId,
+        decision: ExecutionStartDecision.ACCEPTED,
+      } satisfies ExecutionStartDecidedPayload;
+      await expect(transport.deliverStartDecision({ ...decision, workerId: "wrk_other" })).resolves.toEqual(["ack"]);
+      expect(handlerCalls).toBe(0);
+      await expect(transport.deliverStartDecision(decision, "execution.start.unknown")).resolves.toEqual(["nack"]);
+      await expect(transport.deliverStartDecision({ ...decision, decision: "maybe" })).resolves.toEqual(["nack"]);
+      expect(handlerCalls).toBe(0);
+      await expect(transport.deliverStartDecision(decision)).resolves.toEqual(["ack"]);
+      await delivery;
+
+      expect(handlerCalls).toBe(1);
+      expect(transport.acknowledgements).toEqual(["ack"]);
+      await worker.shutdown();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("leaves an unanswered request unacknowledged when the grace period ends", async () => {
+    vi.useFakeTimers();
+    const transport = new InMemoryWorkerTransport();
+    transport.startDecision = undefined;
+    let handlerCalls = 0;
+    const worker = createWorker({
+      projectId: "prj_example",
+      name: "email-worker",
+      queues: ["emails"],
+      transport,
+      gracePeriodMs: 1_000,
+      startDecisionTimeoutMs: 60_000,
+    });
+
+    try {
+      worker.handle("email.send", async () => {
+        handlerCalls += 1;
+        return null;
+      });
+      await worker.start();
+      const delivery = transport.deliver(requestedExecution);
+      await vi.advanceTimersByTimeAsync(0);
+      const shutdown = worker.shutdown();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await shutdown;
+      await delivery;
+
+      expect(handlerCalls).toBe(0);
+      expect(transport.acknowledgements).toEqual([]);
+      expect(transport.published.map(({ message }) => message.messageType)).toEqual([
+        "worker.registered",
+        "execution.started",
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("nacks a mismatched cancellation message type without aborting", async () => {

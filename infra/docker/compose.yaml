@@ -33,6 +33,7 @@ services:
       ADMIN_TOKEN: ${ADMIN_TOKEN:?Set ADMIN_TOKEN to a secret with at least 32 characters}
       LOG_LEVEL: ${LOG_LEVEL:-info}
       RETENTION_DAYS: ${RETENTION_DAYS:-7}
+      DISPATCH_REDELIVERY_SECONDS: ${DISPATCH_REDELIVERY_SECONDS:-60}
     ports:
       - "3000:3000"
     depends_on:

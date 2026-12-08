@@ -2,11 +2,15 @@ import { randomUUID } from "node:crypto";
 import {
   executionCancelRequestedPayloadSchema,
   executionRequestedPayloadSchema,
+  executionStartDecidedPayloadSchema,
+  executionStartDecisionRoutingKey,
+  ExecutionStartDecision,
   type ExecutionCancelRequestedPayload,
   type ExecutionCancelledMessage,
   type ExecutionFailedMessage,
   type ExecutionFailedPayload,
   type ExecutionRequestedPayload,
+  type ExecutionStartDecidedPayload,
   type ExecutionStartedMessage,
   type ExecutionSucceededMessage,
   type JsonValue,
@@ -41,6 +45,7 @@ export type WorkerRuntimeOptions = Readonly<{
   heartbeatIntervalMs?: number;
   gracePeriodMs?: number;
   reportRetryDelaysMs?: readonly number[];
+  startDecisionTimeoutMs?: number;
   sleep?: (delayMs: number) => Promise<void>;
   now?: () => Date;
 }>;
@@ -54,11 +59,15 @@ const workerCancellationQueueName = (projectId: string, workerId: string): strin
 const workerDrainQueueName = (projectId: string, workerId: string): string =>
   `worker.${projectId}.${workerId}.drain`;
 
+const workerStartDecisionQueueName = (projectId: string, workerId: string): string =>
+  `worker.${projectId}.${workerId}.start-decisions`;
+
 const UNKNOWN_ERROR_TYPE = "UnknownError";
 const UNKNOWN_ERROR_MESSAGE = "Unknown error";
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 10_000;
 const DEFAULT_GRACE_PERIOD_MS = 30_000;
 const DEFAULT_REPORT_RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 10_000] as const;
+const DEFAULT_START_DECISION_TIMEOUT_MS = 5_000;
 
 type ActiveExecution = Readonly<{
   executionId: string;
@@ -105,11 +114,13 @@ const defaultSleep = async (delayMs: number): Promise<void> =>
 export class WorkerRuntime {
   private readonly executionUnsubscribeHandlers: Array<() => Promise<void>> = [];
   private readonly activeExecutions = new Map<string, ActiveExecution>();
-  private readonly executionControllers = new Map<string, Set<AbortController>>();
+  private readonly executionControllers = new Map<string, AbortController>();
+  private readonly pendingStartDecisions = new Map<string, (decision: ExecutionStartDecision) => void>();
   private readonly activeTasks = new Set<Promise<void>>();
   private readonly heartbeatIntervalMs: number;
   private readonly gracePeriodMs: number;
   private readonly reportRetryDelaysMs: readonly number[];
+  private readonly startDecisionTimeoutMs: number;
   private readonly sleep: (delayMs: number) => Promise<void>;
   private readonly now: () => Date;
   private readonly executionSlots: ExecutionSlots;
@@ -123,6 +134,7 @@ export class WorkerRuntime {
   private shutdownRequested = false;
   private cancellationUnsubscribeHandler: (() => Promise<void>) | undefined;
   private drainUnsubscribeHandler: (() => Promise<void>) | undefined;
+  private startDecisionUnsubscribeHandler: (() => Promise<void>) | undefined;
   private signalHandlerInstalled = false;
 
   constructor(private readonly options: WorkerRuntimeOptions) {
@@ -131,6 +143,7 @@ export class WorkerRuntime {
     this.reportRetryDelaysMs = options.reportRetryDelaysMs?.length
       ? options.reportRetryDelaysMs
       : DEFAULT_REPORT_RETRY_DELAYS_MS;
+    this.startDecisionTimeoutMs = options.startDecisionTimeoutMs ?? DEFAULT_START_DECISION_TIMEOUT_MS;
     this.sleep = options.sleep ?? defaultSleep;
     this.now = options.now ?? (() => new Date());
     this.executionSlots = new ExecutionSlots(options.concurrency ?? Number.POSITIVE_INFINITY);
@@ -203,6 +216,24 @@ export class WorkerRuntime {
         },
       });
       this.drainUnsubscribeHandler = unsubscribeDrain;
+
+      const unsubscribeStartDecisions = await this.options.transport.subscribe<ExecutionStartDecidedPayload>({
+        queueName: workerStartDecisionQueueName(this.options.projectId, this.options.workerId),
+        routingKey: executionStartDecisionRoutingKey(this.options.projectId, this.options.workerId),
+        queueOptions: { durable: false, exclusive: true, autoDelete: true },
+        parsePayload: (payload) => executionStartDecidedPayloadSchema.parse(payload),
+        onMessage: async (message, acknowledgement) => {
+          if (message.messageType !== "execution.start.decided") {
+            acknowledgement.nack();
+            return;
+          }
+          if (message.payload.workerId === this.options.workerId) {
+            this.pendingStartDecisions.get(message.payload.executionId)?.(message.payload.decision);
+          }
+          acknowledgement.ack();
+        },
+      });
+      this.startDecisionUnsubscribeHandler = unsubscribeStartDecisions;
 
       for (const queue of this.options.queues) {
         const unsubscribe = await this.options.transport.subscribe<ExecutionRequestedPayload>({
@@ -285,6 +316,12 @@ export class WorkerRuntime {
       ? await Promise.allSettled([drainUnsubscribeHandler()])
       : [];
 
+    const startDecisionUnsubscribeHandler = this.startDecisionUnsubscribeHandler;
+    this.startDecisionUnsubscribeHandler = undefined;
+    const startDecisionUnsubscribeResults = startDecisionUnsubscribeHandler
+      ? await Promise.allSettled([startDecisionUnsubscribeHandler()])
+      : [];
+
     this.stopHeartbeat();
     this.stateValue = "STOPPED";
     this.shutdownController.abort();
@@ -300,7 +337,13 @@ export class WorkerRuntime {
     }
     await this.activeHeartbeat;
 
-    const failures = [...executionUnsubscribeResults, ...cancellationUnsubscribeResults, ...drainUnsubscribeResults, closeResult]
+    const failures = [
+      ...executionUnsubscribeResults,
+      ...cancellationUnsubscribeResults,
+      ...drainUnsubscribeResults,
+      ...startDecisionUnsubscribeResults,
+      closeResult,
+    ]
       .filter((result): result is PromiseRejectedResult => result.status === "rejected")
       .map((result) => result.reason);
     if (failures.length > 0) {
@@ -341,9 +384,7 @@ export class WorkerRuntime {
 
   private cancel(request: ExecutionCancelRequestedPayload, acknowledgement: MessageAcknowledgement): Promise<void> {
     if (request.workerId === this.options.workerId) {
-      for (const controller of this.executionControllers.get(request.executionId) ?? []) {
-        controller.abort();
-      }
+      this.executionControllers.get(request.executionId)?.abort();
     }
     acknowledgement.ack();
     return Promise.resolve();
@@ -420,6 +461,11 @@ export class WorkerRuntime {
   }
 
   private async execute(request: ExecutionRequestedPayload, acknowledgement: MessageAcknowledgement): Promise<void> {
+    if (this.executionControllers.has(request.executionId)) {
+      acknowledgement.ack();
+      return;
+    }
+
     const controller = new AbortController();
     const context: ExecutionContext = {
       executionId: request.executionId,
@@ -429,17 +475,23 @@ export class WorkerRuntime {
       signal: controller.signal,
       throwIfCancelled: () => controller.signal.throwIfAborted(),
     };
-    const controllers = this.executionControllers.get(request.executionId) ?? new Set<AbortController>();
-    controllers.add(controller);
-    this.executionControllers.set(request.executionId, controllers);
-    this.activeExecutions.set(request.executionId, {
-      executionId: request.executionId,
-      leaseId: request.leaseId,
-      fencingToken: request.fencingToken,
-    });
+    this.executionControllers.set(request.executionId, controller);
     try {
-      await this.reportStarted(request.executionId, request.jobId);
+      const decision = await this.requestStart(request);
+      if (!decision) {
+        return;
+      }
+
       acknowledgement.ack();
+      if (decision === ExecutionStartDecision.REJECTED) {
+        return;
+      }
+
+      this.activeExecutions.set(request.executionId, {
+        executionId: request.executionId,
+        leaseId: request.leaseId,
+        fencingToken: request.fencingToken,
+      });
 
       let handler: JobHandler;
       try {
@@ -492,11 +544,52 @@ export class WorkerRuntime {
 
       await this.reportSuccess(request.executionId, request.jobId, result);
     } finally {
-      const activeControllers = this.executionControllers.get(request.executionId);
-      activeControllers?.delete(controller);
-      if (!activeControllers || activeControllers.size === 0) {
-        this.executionControllers.delete(request.executionId);
-        this.activeExecutions.delete(request.executionId);
+      this.executionControllers.delete(request.executionId);
+      this.activeExecutions.delete(request.executionId);
+    }
+  }
+
+  private async requestStart(request: ExecutionRequestedPayload): Promise<ExecutionStartDecision | undefined> {
+    const startedAt = this.now().toISOString();
+    const decided = new Promise<ExecutionStartDecision>((resolve) => {
+      this.pendingStartDecisions.set(request.executionId, resolve);
+    });
+
+    try {
+      while (!this.shutdownController.signal.aborted) {
+        await this.reportStarted(request.executionId, request.jobId, startedAt);
+        const decision = await this.waitForStartDecision(decided);
+        if (decision) {
+          return decision;
+        }
+      }
+
+      return undefined;
+    } finally {
+      this.pendingStartDecisions.delete(request.executionId);
+    }
+  }
+
+  private async waitForStartDecision(
+    decided: Promise<ExecutionStartDecision>,
+  ): Promise<ExecutionStartDecision | undefined> {
+    const signal = this.shutdownController.signal;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    let stopWaiting: (() => void) | undefined;
+    const unanswered = new Promise<undefined>((resolve) => {
+      stopWaiting = () => resolve(undefined);
+      timeout = setTimeout(stopWaiting, this.startDecisionTimeoutMs);
+      signal.addEventListener("abort", stopWaiting, { once: true });
+    });
+
+    try {
+      return await Promise.race([decided, unanswered]);
+    } finally {
+      if (timeout) {
+        clearTimeout(timeout);
+      }
+      if (stopWaiting) {
+        signal.removeEventListener("abort", stopWaiting);
       }
     }
   }
@@ -534,8 +627,7 @@ export class WorkerRuntime {
     await this.options.transport.publish(workerHeartbeatRoutingKey(this.options.projectId), message);
   }
 
-  private async reportStarted(executionId: string, jobId: string): Promise<void> {
-    const startedAt = this.now().toISOString();
+  private async reportStarted(executionId: string, jobId: string, startedAt: string): Promise<void> {
     const message: ExecutionStartedMessage = {
       messageId: randomUUID(),
       messageType: "execution.started",
@@ -545,6 +637,7 @@ export class WorkerRuntime {
       payload: {
         executionId,
         jobId,
+        projectId: this.options.projectId,
         workerId: this.options.workerId,
         startedAt,
       },

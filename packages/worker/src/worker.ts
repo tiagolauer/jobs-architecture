@@ -12,6 +12,7 @@ export type CreateWorkerInput = Readonly<{
   heartbeatIntervalMs?: number;
   gracePeriodMs?: number;
   reportRetryDelaysMs?: readonly number[];
+  startDecisionTimeoutMs?: number;
   sleep?: (delayMs: number) => Promise<void>;
 }>;
 
@@ -32,6 +33,7 @@ export const createWorker = ({
   heartbeatIntervalMs,
   gracePeriodMs,
   reportRetryDelaysMs,
+  startDecisionTimeoutMs,
   sleep,
 }: CreateWorkerInput): Worker => {
   const registry = new HandlerRegistry();
@@ -46,6 +48,7 @@ export const createWorker = ({
     heartbeatIntervalMs,
     gracePeriodMs,
     reportRetryDelaysMs,
+    startDecisionTimeoutMs,
     sleep,
   });
   const worker: Worker = {

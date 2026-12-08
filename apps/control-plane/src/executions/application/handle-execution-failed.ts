@@ -3,6 +3,7 @@ import type { JobRepository } from "../../jobs/application/job-repository.js";
 import type { JobEventRepository } from "../../jobs/application/job-event-repository.js";
 import { createJobEvent, JobEventType } from "../../jobs/domain/job-event.js";
 import type { QueueLookup } from "../../queues/application/queue-lookup.js";
+import { ExecutionNotFoundError } from "../domain/errors.js";
 import { transitionExecution } from "../domain/execution-state-machine.js";
 import { ExecutionStatus } from "../domain/execution-status.js";
 import type { ExecutionRepository } from "./execution-repository.js";
@@ -43,7 +44,7 @@ export const handleExecutionFailed = async ({
   );
 
   if (!execution) {
-    throw new Error(`Execution not found: ${message.payload.executionId}`);
+    throw new ExecutionNotFoundError(message.payload.executionId);
   }
 
   const disposition = classifyTerminalExecutionEvent({

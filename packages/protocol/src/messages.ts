@@ -3,6 +3,7 @@ import type {
   ExecutionCancelledPayload,
   ExecutionFailedPayload,
   ExecutionRequestedPayload,
+  ExecutionStartDecidedPayload,
   ExecutionStartedPayload,
   ExecutionSucceededPayload,
   MessageEnvelope,
@@ -14,6 +15,7 @@ export type ExecutionRequestedMessage = MessageEnvelope<ExecutionRequestedPayloa
 export type ExecutionCancelRequestedMessage = MessageEnvelope<ExecutionCancelRequestedPayload>;
 export type ExecutionCancelledMessage = MessageEnvelope<ExecutionCancelledPayload>;
 export type ExecutionStartedMessage = MessageEnvelope<ExecutionStartedPayload>;
+export type ExecutionStartDecidedMessage = MessageEnvelope<ExecutionStartDecidedPayload>;
 export type ExecutionSucceededMessage = MessageEnvelope<ExecutionSucceededPayload>;
 export type ExecutionFailedMessage = MessageEnvelope<ExecutionFailedPayload>;
 export type WorkerRegisteredMessage = MessageEnvelope<WorkerRegisteredPayload>;

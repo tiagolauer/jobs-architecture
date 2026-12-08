@@ -4,6 +4,7 @@ import type { JobRepository } from "../../jobs/application/job-repository.js";
 import { transitionJob } from "../../jobs/domain/job-state-machine.js";
 import { JobStatus } from "../../jobs/domain/job-status.js";
 import type { DatabaseSession } from "../../shared/database/types.js";
+import { ExecutionNotFoundError } from "../domain/errors.js";
 import { transitionExecution } from "../domain/execution-state-machine.js";
 import { ExecutionStatus } from "../domain/execution-status.js";
 import { classifyTerminalExecutionEvent } from "../domain/terminal-execution-event.js";
@@ -34,7 +35,7 @@ export const handleExecutionCancelled = async ({
   );
 
   if (!execution) {
-    throw new Error(`Execution not found: ${message.payload.executionId}`);
+    throw new ExecutionNotFoundError(message.payload.executionId);
   }
 
   const disposition = classifyTerminalExecutionEvent({

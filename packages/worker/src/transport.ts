@@ -8,6 +8,7 @@ import {
   type MessageAcknowledgement,
   type MessageBus,
   type MessageEnvelope,
+  type PublishOptions,
   type Subscription,
 } from "@jobs-architecture/protocol";
 
@@ -16,11 +17,13 @@ const EXCHANGE_TYPE = "topic";
 const DEAD_LETTER_EXCHANGE_TYPE = "fanout";
 const DEFAULT_CONFIRM_TIMEOUT_MS = 10_000;
 const CONNECTION_CLOSE_TIMEOUT_MS = 5_000;
+const DEFAULT_RECONNECT_DELAY_MS = 500;
 const UNLIMITED_PREFETCH = 0;
 
 export type RabbitMqWorkerTransportConfig = Readonly<{
   url: string;
   confirmTimeoutMs?: number;
+  reconnectDelayMs?: number;
 }>;
 
 export interface WorkerTransport extends MessageBus {
@@ -35,6 +38,13 @@ type RabbitMqConnection = {
   failure?: Error;
   closing?: Promise<void>;
 };
+
+type StoredSubscription = Subscription<unknown>;
+
+type ActiveSubscription = Readonly<{
+  connection: RabbitMqConnection;
+  consumerTag: string;
+}>;
 
 export const executionRoutingKey = (projectId: string, queueName: string): string =>
   `project.${projectId}.queue.${queueName}`;
@@ -53,8 +63,12 @@ export const workerRegistrationRoutingKey = (projectId: string): string => `proj
 export const workerHeartbeatRoutingKey = (projectId: string): string => `project.${projectId}.worker.heartbeat`;
 
 export class RabbitMqWorkerTransport implements WorkerTransport {
+  private readonly subscriptions = new Map<number, StoredSubscription>();
+  private readonly activeSubscriptions = new Map<number, ActiveSubscription>();
   private activeConnection: RabbitMqConnection | undefined;
   private connecting: Promise<RabbitMqConnection> | undefined;
+  private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+  private nextSubscriptionId = 1;
   private generation = 0;
 
   constructor(private readonly config: RabbitMqWorkerTransportConfig) {}
@@ -63,7 +77,11 @@ export class RabbitMqWorkerTransport implements WorkerTransport {
     await this.requireConnection();
   }
 
-  async publish<TPayload>(routingKey: string, message: MessageEnvelope<TPayload, string>): Promise<void> {
+  async publish<TPayload>(
+    routingKey: string,
+    message: MessageEnvelope<TPayload, string>,
+    options?: PublishOptions,
+  ): Promise<void> {
     const activeConnection = await this.requireConnection();
 
     try {
@@ -71,6 +89,7 @@ export class RabbitMqWorkerTransport implements WorkerTransport {
         contentType: "application/json",
         persistent: true,
         type: message.messageType,
+        ...(options?.expiresInMs === undefined ? {} : { expiration: String(options.expiresInMs) }),
       });
       await this.waitForConfirms(activeConnection);
     } catch (error) {
@@ -82,25 +101,44 @@ export class RabbitMqWorkerTransport implements WorkerTransport {
   }
 
   async subscribe<TPayload>(subscription: Subscription<TPayload>): Promise<() => Promise<void>> {
-    const activeConnection = await this.requireConnection();
-    const { channel } = activeConnection;
-    await channel.assertQueue(subscription.queueName, subscription.queueOptions ?? { durable: true });
-    await channel.bindQueue(subscription.queueName, EXECUTIONS_EXCHANGE, subscription.routingKey);
-    await channel.prefetch(subscription.prefetch ?? UNLIMITED_PREFETCH);
-    const { consumerTag } = await channel.consume(subscription.queueName, (message) => {
-      void this.consume(message, subscription, activeConnection);
-    });
+    const id = this.nextSubscriptionId;
+    this.nextSubscriptionId += 1;
+    const stored: StoredSubscription = {
+      ...subscription,
+      parsePayload: (payload) => subscription.parsePayload(payload),
+      onMessage: async (message, acknowledgement) => subscription.onMessage(
+        message as MessageEnvelope<TPayload, string>,
+        acknowledgement,
+      ),
+    };
+    this.subscriptions.set(id, stored);
+
+    try {
+      await this.activateSubscription(id, stored, await this.requireConnection());
+    } catch (error) {
+      this.subscriptions.delete(id);
+      throw error;
+    }
 
     return async () => {
-      if (this.activeConnection !== activeConnection || activeConnection.failure) {
-        return;
+      this.subscriptions.delete(id);
+      const active = this.activeSubscriptions.get(id);
+      this.activeSubscriptions.delete(id);
+
+      if (active && !active.connection.failure) {
+        await active.connection.channel.cancel(active.consumerTag);
       }
-      await channel.cancel(consumerTag);
     };
   }
 
   async close(): Promise<void> {
     this.generation += 1;
+    this.subscriptions.clear();
+    this.activeSubscriptions.clear();
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = undefined;
+    }
     const activeConnection = this.activeConnection;
     this.activeConnection = undefined;
 
@@ -161,7 +199,13 @@ export class RabbitMqWorkerTransport implements WorkerTransport {
           if (this.activeConnection === activeConnection) {
             this.activeConnection = undefined;
           }
+          for (const [id, active] of this.activeSubscriptions) {
+            if (active.connection === activeConnection) {
+              this.activeSubscriptions.delete(id);
+            }
+          }
           closeTransport?.(error);
+          this.scheduleReconnect();
         },
       };
       connection.once("error", activeConnection.fail);
@@ -176,11 +220,48 @@ export class RabbitMqWorkerTransport implements WorkerTransport {
       }
 
       this.activeConnection = activeConnection;
+      await this.restoreSubscriptions(activeConnection);
       return activeConnection;
     } catch (error) {
       await Promise.allSettled([connection.close()]);
       throw error;
     }
+  }
+
+  private async restoreSubscriptions(activeConnection: RabbitMqConnection): Promise<void> {
+    for (const [id, subscription] of this.subscriptions) {
+      await this.activateSubscription(id, subscription, activeConnection);
+    }
+  }
+
+  private async activateSubscription(
+    id: number,
+    subscription: StoredSubscription,
+    activeConnection: RabbitMqConnection,
+  ): Promise<void> {
+    if (this.activeSubscriptions.get(id)?.connection === activeConnection) {
+      return;
+    }
+
+    const { channel } = activeConnection;
+    await channel.assertQueue(subscription.queueName, subscription.queueOptions ?? { durable: true });
+    await channel.bindQueue(subscription.queueName, EXECUTIONS_EXCHANGE, subscription.routingKey);
+    await channel.prefetch(subscription.prefetch ?? UNLIMITED_PREFETCH);
+    const { consumerTag } = await channel.consume(subscription.queueName, (message) => {
+      void this.consume(message, subscription, activeConnection);
+    });
+    this.activeSubscriptions.set(id, { connection: activeConnection, consumerTag });
+  }
+
+  private scheduleReconnect(): void {
+    if (this.subscriptions.size === 0 || this.reconnectTimer) {
+      return;
+    }
+
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = undefined;
+      void this.requireConnection().catch(() => this.scheduleReconnect());
+    }, this.config.reconnectDelayMs ?? DEFAULT_RECONNECT_DELAY_MS);
   }
 
   private async waitForConfirms(activeConnection: RabbitMqConnection): Promise<void> {

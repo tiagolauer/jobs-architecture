@@ -17,6 +17,8 @@ import type { MessageBus } from "../src/shared/messaging/message-bus.js";
 
 const TEST_TIMEOUT = 120_000;
 const DELIVERY_TIMEOUT = 5_000;
+const REQUEUE_DELAY_MS = 400;
+const TIMER_TOLERANCE_MS = 50;
 
 type TestMessagePayload = Readonly<{
   value: string;
@@ -41,13 +43,62 @@ describe("RabbitMqMessageBus", () => {
 
   beforeAll(async () => {
     rabbitMq = await createTestRabbitMq();
-    messageBus = await RabbitMqMessageBus.connect({ url: rabbitMq.connectionString });
+    messageBus = await RabbitMqMessageBus.connect({
+      url: rabbitMq.connectionString,
+      requeueDelayMs: REQUEUE_DELAY_MS,
+    });
   }, TEST_TIMEOUT);
 
   afterAll(async () => {
     await messageBus?.close();
     await rabbitMq?.stop();
   });
+
+  it("drops an unconsumed message once its expiration passes", async () => {
+    if (!messageBus) {
+      throw new Error("RabbitMQ message bus was not initialized");
+    }
+
+    const routingKey = executionRoutingKey("project-expiry", "queue-expiry");
+    const createMessage = (messageId: string): MessageEnvelope<TestMessagePayload, "test.message"> => ({
+      messageId,
+      messageType: "test.message",
+      version: 1,
+      occurredAt: "2026-12-08T12:00:00.000Z",
+      correlationId: "correlation-expiry",
+      payload: { value: messageId },
+    });
+    const received: string[] = [];
+    let resolveKept: (() => void) | undefined;
+    const keptConsumed = new Promise<void>((resolve) => {
+      resolveKept = resolve;
+    });
+    const subscription = {
+      queueName: "rabbitmq-message-bus-expiry-test",
+      routingKey,
+      parsePayload: parseTestMessagePayload,
+      onMessage: async (
+        incomingMessage: MessageEnvelope<TestMessagePayload, string>,
+        acknowledgement: Readonly<{ ack: () => void }>,
+      ) => {
+        received.push(incomingMessage.messageId);
+        acknowledgement.ack();
+        if (incomingMessage.messageId === "message-kept") {
+          resolveKept?.();
+        }
+      },
+    };
+    await (await messageBus.subscribe<TestMessagePayload>(subscription))();
+
+    await messageBus.publish(routingKey, createMessage("message-expired"), { expiresInMs: 200 });
+    await new Promise<void>((resolve) => setTimeout(resolve, 600));
+    await messageBus.publish(routingKey, createMessage("message-kept"), { expiresInMs: 60_000 });
+    const unsubscribe = await messageBus.subscribe<TestMessagePayload>(subscription);
+    await keptConsumed;
+    await unsubscribe();
+
+    expect(received).toEqual(["message-kept"]);
+  }, TEST_TIMEOUT);
 
   it("publishes and consumes test.message once", async () => {
     if (!messageBus) {
@@ -86,7 +137,7 @@ describe("RabbitMqMessageBus", () => {
     expect(received).toEqual([message]);
   }, TEST_TIMEOUT);
 
-  it("redelivers a valid message when its handler fails once", async () => {
+  it("redelivers a valid message after the requeue delay when its handler fails once", async () => {
     if (!messageBus) {
       throw new Error("RabbitMQ message bus was not initialized");
     }
@@ -101,6 +152,7 @@ describe("RabbitMqMessageBus", () => {
       payload: { value: "retry" },
     };
     const received: string[] = [];
+    const receivedAt: number[] = [];
     let resolveProcessed: (() => void) | undefined;
     const processed = new Promise<void>((resolve) => {
       resolveProcessed = resolve;
@@ -112,6 +164,7 @@ describe("RabbitMqMessageBus", () => {
       parsePayload: parseTestMessagePayload,
       onMessage: async (incomingMessage, acknowledgement) => {
         received.push(incomingMessage.messageId);
+        receivedAt.push(Date.now());
         if (received.length === 1) {
           throw new Error("transient handler failure");
         }
@@ -139,6 +192,7 @@ describe("RabbitMqMessageBus", () => {
     }
 
     expect(received).toEqual([message.messageId, message.messageId]);
+    expect((receivedAt[1] ?? 0) - (receivedAt[0] ?? 0)).toBeGreaterThanOrEqual(REQUEUE_DELAY_MS - TIMER_TOLERANCE_MS);
   }, TEST_TIMEOUT);
 
   it("discards an invalid payload and continues with the next message", async () => {

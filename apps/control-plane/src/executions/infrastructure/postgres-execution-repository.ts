@@ -141,4 +141,27 @@ export class PostgresExecutionRepository implements ExecutionRepository {
 
     return rows[0] ? toExecution(rows[0]) : undefined;
   }
+
+  async claimStaleDispatch(
+    staleBefore: string,
+    now: string,
+    database: DatabaseSession,
+  ): Promise<Execution | undefined> {
+    const { rows } = await database.query<ExecutionRow>(
+      `UPDATE ${EXECUTIONS_TABLE}
+      SET dispatch_requested_at = $2
+      WHERE id = (
+        SELECT id
+        FROM ${EXECUTIONS_TABLE}
+        WHERE status = 'dispatched' AND dispatch_requested_at <= $1
+        ORDER BY dispatch_requested_at, id
+        FOR UPDATE SKIP LOCKED
+        LIMIT 1
+      )
+      RETURNING id, job_id, attempt, status, worker_id, started_at, finished_at, lease_id, lease_expires_at, fencing_token, result, error, created_at`,
+      [staleBefore, now],
+    );
+
+    return rows[0] ? toExecution(rows[0]) : undefined;
+  }
 }

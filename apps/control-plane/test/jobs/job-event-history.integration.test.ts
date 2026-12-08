@@ -142,7 +142,7 @@ describeDocker("job reliability event history", () => {
       version: 1,
       occurredAt: startedAt,
       correlationId: job.id,
-      payload: { executionId, jobId: job.id, workerId: "wrk_history", startedAt },
+      payload: { executionId, jobId: job.id, projectId: job.projectId, workerId: "wrk_history", startedAt },
     };
     await outboxService.transaction((transaction) => handleExecutionStarted({
       executionRepository,

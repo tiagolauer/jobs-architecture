@@ -32,6 +32,8 @@ import { createExecutionCoordinator } from "../../apps/control-plane/src/executi
 import { handleExecutionFailed } from "../../apps/control-plane/src/executions/application/handle-execution-failed.js";
 import { handleExecutionCancelled } from "../../apps/control-plane/src/executions/application/handle-execution-cancelled.js";
 import { handleExecutionStarted } from "../../apps/control-plane/src/executions/application/handle-execution-started.js";
+import { publishExecutionStartDecision } from "../../apps/control-plane/src/executions/application/publish-execution-start-decision.js";
+import { classifyConsumerError } from "../../apps/control-plane/src/consumer-error-classification.js";
 import { handleExecutionSucceeded } from "../../apps/control-plane/src/executions/application/handle-execution-succeeded.js";
 import { LeaseReaper } from "../../apps/control-plane/src/executions/application/lease-reaper.js";
 import { RetryCoordinator } from "../../apps/control-plane/src/executions/application/retry-coordinator.js";
@@ -238,6 +240,7 @@ const startControlPlane = async (
     await messageBus.subscribe({
       queueName: "control-plane.execution-started",
       routingKey: "project.*.execution.started",
+      classifyError: classifyConsumerError,
       parsePayload: (payload) => executionStartedPayloadSchema.parse(payload),
       onMessage: async (message, acknowledgement) => {
         const parsed = executionStartedSchema.parse(message);
@@ -245,22 +248,25 @@ const startControlPlane = async (
           database,
           messageId: parsed.messageId,
           messageType: parsed.messageType,
-          handler: (transaction) => handleExecutionStarted({
-            executionRepository,
-            jobRepository,
-            jobEventRepository,
-            outboxRepository,
-            message: parsed,
-            database: transaction,
-            leaseDurationMs: options.leaseDurationMs ?? TEST_LEASE_DURATION_MS,
-          }),
+          handler: async (transaction) => {
+            await handleExecutionStarted({
+              executionRepository,
+              jobRepository,
+              jobEventRepository,
+              message: parsed,
+              database: transaction,
+              leaseDurationMs: options.leaseDurationMs ?? TEST_LEASE_DURATION_MS,
+            });
+          },
         });
+        await publishExecutionStartDecision({ executionRepository, jobRepository, messageBus, message: parsed });
         acknowledgement.ack();
       },
     }),
     await messageBus.subscribe({
       queueName: "control-plane.execution-succeeded",
       routingKey: "project.*.execution.succeeded",
+      classifyError: classifyConsumerError,
       parsePayload: (payload) => executionSucceededPayloadSchema.parse(payload),
       onMessage: async (message, acknowledgement) => {
         const parsed = executionSucceededSchema.parse(message);
@@ -282,6 +288,7 @@ const startControlPlane = async (
     await messageBus.subscribe({
       queueName: "control-plane.execution-failed",
       routingKey: "project.*.execution.failed",
+      classifyError: classifyConsumerError,
       parsePayload: (payload) => executionFailedPayloadSchema.parse(payload),
       onMessage: async (message, acknowledgement) => {
         const parsed = executionFailedSchema.parse(message);
@@ -304,6 +311,7 @@ const startControlPlane = async (
     await messageBus.subscribe({
       queueName: "control-plane.execution-cancelled",
       routingKey: "project.*.execution.cancelled",
+      classifyError: classifyConsumerError,
       parsePayload: (payload) => executionCancelledPayloadSchema.parse(payload),
       onMessage: async (message, acknowledgement) => {
         const parsed = executionCancelledSchema.parse(message);

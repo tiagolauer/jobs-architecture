@@ -296,6 +296,7 @@ describeDocker("execution lease recovery", () => {
       payload: {
         executionId: execution.id,
         jobId: job.id,
+        projectId: job.projectId,
         workerId: WORKER_ID,
         startedAt: NOW.toISOString(),
       },
@@ -308,7 +309,7 @@ describeDocker("execution lease recovery", () => {
       message: started,
       database: transaction,
       now: () => NOW,
-    }))).rejects.toThrow();
+    }))).resolves.toBe("rejected");
     await expect(executionRepository.findById(execution.id)).resolves.toMatchObject({
       status: ExecutionStatus.ABANDONED,
     });

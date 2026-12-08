@@ -35,6 +35,8 @@ import {
   workerRegisteredSchema,
 } from "@jobs-architecture/protocol";
 import { handleExecutionStarted } from "./executions/application/handle-execution-started.js";
+import { publishExecutionStartDecision } from "./executions/application/publish-execution-start-decision.js";
+import { classifyConsumerError } from "./consumer-error-classification.js";
 import { handleExecutionSucceeded } from "./executions/application/handle-execution-succeeded.js";
 import { handleExecutionFailed } from "./executions/application/handle-execution-failed.js";
 import { handleExecutionCancelled } from "./executions/application/handle-execution-cancelled.js";
@@ -44,10 +46,12 @@ import { RetryCoordinator } from "./executions/application/retry-coordinator.js"
 import { handleWorkerHeartbeat } from "./workers/application/handle-worker-heartbeat.js";
 import { workerHeartbeatPayloadSchema, workerHeartbeatSchema } from "@jobs-architecture/protocol";
 import { LeaseReaper } from "./executions/application/lease-reaper.js";
+import { DispatchRedelivery } from "./executions/application/dispatch-redelivery.js";
 import { PostgresJobEventRepository } from "./jobs/infrastructure/postgres-job-event-repository.js";
 import { SchedulerCoordinator } from "./scheduling/application/scheduler-coordinator.js";
 
 const MILLISECONDS_PER_DAY = 86_400_000;
+const MILLISECONDS_PER_SECOND = 1_000;
 const loadedEnvironment = loadEnvironment(process.env);
 
 if (!loadedEnvironment.ok) {
@@ -69,7 +73,12 @@ const workerRepository = new PostgresWorkerRepository(database);
 const projectApiKeyRepository = new PostgresProjectApiKeyRepository(database);
 const projectLookup = createProjectLookup(projectRepository);
 const messageBus = await RabbitMqMessageBus.connect({ url: environment.rabbitMqUrl });
-const outboxPublisher = new OutboxPublisher(outboxRepository, messageBus);
+const dispatchRedeliveryIntervalMs = environment.dispatchRedeliverySeconds * MILLISECONDS_PER_SECOND;
+const outboxPublisher = new OutboxPublisher(
+  outboxRepository,
+  messageBus,
+  dispatchRedeliveryIntervalMs > 0 ? { executionRequestTtlMs: dispatchRedeliveryIntervalMs } : {},
+);
 const schedulerCoordinator = new SchedulerCoordinator({
   jobRepository,
   queueLookup,
@@ -93,6 +102,17 @@ const leaseReaper = new LeaseReaper({
   queueLookup,
   outboxService,
 });
+const dispatchRedelivery = dispatchRedeliveryIntervalMs > 0
+  ? new DispatchRedelivery({
+    executionRepository,
+    jobRepository,
+    jobEventRepository,
+    queueLookup,
+    outboxRepository,
+    outboxService,
+    redeliveryIntervalMs: dispatchRedeliveryIntervalMs,
+  })
+  : undefined;
 const retentionSweeper = environment.retentionDays > 0
   ? new RetentionSweeper({
     retentionMs: environment.retentionDays * MILLISECONDS_PER_DAY,
@@ -149,6 +169,7 @@ const unsubscribeWorkerHeartbeats = await messageBus.subscribe({
 const unsubscribeExecutionStarted = await messageBus.subscribe({
   queueName: "control-plane.execution-started",
   routingKey: "project.*.execution.started",
+  classifyError: classifyConsumerError,
   parsePayload: (payload) => executionStartedPayloadSchema.parse(payload),
   onMessage: async (message, acknowledgement) => {
     const parsedMessage = executionStartedSchema.parse(message);
@@ -156,14 +177,21 @@ const unsubscribeExecutionStarted = await messageBus.subscribe({
       database,
       messageId: parsedMessage.messageId,
       messageType: parsedMessage.messageType,
-      handler: (transaction) => handleExecutionStarted({
-        executionRepository,
-        jobRepository,
-        jobEventRepository,
-        outboxRepository,
-        message: parsedMessage,
-        database: transaction,
-      }),
+      handler: async (transaction) => {
+        await handleExecutionStarted({
+          executionRepository,
+          jobRepository,
+          jobEventRepository,
+          message: parsedMessage,
+          database: transaction,
+        });
+      },
+    });
+    await publishExecutionStartDecision({
+      executionRepository,
+      jobRepository,
+      messageBus,
+      message: parsedMessage,
     });
     acknowledgement.ack();
   },
@@ -171,6 +199,7 @@ const unsubscribeExecutionStarted = await messageBus.subscribe({
 const unsubscribeExecutionSucceeded = await messageBus.subscribe({
   queueName: "control-plane.execution-succeeded",
   routingKey: "project.*.execution.succeeded",
+  classifyError: classifyConsumerError,
   parsePayload: (payload) => executionSucceededPayloadSchema.parse(payload),
   onMessage: async (message, acknowledgement) => {
     const parsedMessage = executionSucceededSchema.parse(message);
@@ -192,6 +221,7 @@ const unsubscribeExecutionSucceeded = await messageBus.subscribe({
 const unsubscribeExecutionFailed = await messageBus.subscribe({
   queueName: "control-plane.execution-failed",
   routingKey: "project.*.execution.failed",
+  classifyError: classifyConsumerError,
   parsePayload: (payload) => executionFailedPayloadSchema.parse(payload),
   onMessage: async (message, acknowledgement) => {
     const parsedMessage = executionFailedSchema.parse(message);
@@ -214,6 +244,7 @@ const unsubscribeExecutionFailed = await messageBus.subscribe({
 const unsubscribeExecutionCancelled = await messageBus.subscribe({
   queueName: "control-plane.execution-cancelled",
   routingKey: "project.*.execution.cancelled",
+  classifyError: classifyConsumerError,
   parsePayload: (payload) => executionCancelledPayloadSchema.parse(payload),
   onMessage: async (message, acknowledgement) => {
     const parsedMessage = executionCancelledSchema.parse(message);
@@ -279,6 +310,7 @@ const app = buildApp({
 
 app.addHook("onClose", async () => {
   await retentionSweeper?.stop();
+  await dispatchRedelivery?.stop();
   await leaseReaper.stop();
   await retryCoordinator.stop();
   await schedulerCoordinator.stop();
@@ -312,4 +344,5 @@ outboxPublisher.start();
 schedulerCoordinator.start();
 retryCoordinator.start();
 leaseReaper.start();
+dispatchRedelivery?.start();
 retentionSweeper?.start();

@@ -3,6 +3,7 @@ import { executionRequestedSchema } from "../../packages/protocol/src/index.js";
 import { isDockerAvailable } from "../../packages/testing/src/index.js";
 import { ExecutionStatus } from "../../apps/control-plane/src/executions/domain/execution-status.js";
 import { JobStatus } from "../../apps/control-plane/src/jobs/domain/job-status.js";
+import { MESSAGING_INBOX_TABLE } from "../../apps/control-plane/src/shared/inbox/messaging-inbox-migration.js";
 import {
   createFailureEnvironment,
   createProjectAndQueue,
@@ -15,30 +16,44 @@ import {
   waitForJobStatus,
   waitForOutboxRow,
   waitForWorkerRegistration,
+  type ControlPlaneHarness,
 } from "./failure-harness.js";
 
 const describeDocker = isDockerAvailable() ? describe : describe.skip;
 
+const waitForProcessedStarts = (controlPlane: ControlPlaneHarness, expected: number): Promise<true> =>
+  waitFor(async () => {
+    const { rows } = await controlPlane.database.query<{ processed: string }>(
+      `SELECT COUNT(*) AS processed
+      FROM ${MESSAGING_INBOX_TABLE}
+      WHERE message_type = 'execution.started' AND processed_at IS NOT NULL`,
+    );
+
+    return Number(rows[0]?.processed) >= expected ? true : undefined;
+  }, `${expected} processed execution.started messages`);
+
 describeDocker("duplicate execution delivery", () => {
-  it("allows duplicate side effects without duplicating or corrupting persisted state", async () => {
+  it("runs the handler once when the same request reaches the owner, another worker and a finished execution", async () => {
     const environment = await createFailureEnvironment();
     const controlPlane = await environment.startControlPlane();
-    let worker: Awaited<ReturnType<typeof startWorker>> | undefined;
-    let releaseHandlers: (() => void) | undefined;
-    const handlersReleased = new Promise<void>((resolve) => {
-      releaseHandlers = resolve;
+    let owner: Awaited<ReturnType<typeof startWorker>> | undefined;
+    let otherWorker: Awaited<ReturnType<typeof startWorker>> | undefined;
+    let releaseHandler: (() => void) | undefined;
+    const handlerReleased = new Promise<void>((resolve) => {
+      releaseHandler = resolve;
     });
-    let handlerCalls = 0;
+    let ownerHandlerCalls = 0;
+    let otherHandlerCalls = 0;
 
     try {
       const projectId = await createProjectAndQueue(controlPlane, "duplicate-delivery");
-      worker = await startWorker({
+      owner = await startWorker({
         environment,
         projectId,
-        name: "duplicate-worker",
+        name: "duplicate-owner",
         handler: async () => {
-          handlerCalls += 1;
-          await handlersReleased;
+          ownerHandlerCalls += 1;
+          await handlerReleased;
           return { sideEffect: "applied" };
         },
       });
@@ -50,30 +65,49 @@ describeDocker("duplicate execution delivery", () => {
         (items) => items[0]?.status === ExecutionStatus.RUNNING,
         "first duplicate-delivery execution",
       );
-      await waitFor(async () => handlerCalls === 1 ? true : undefined, "first handler call");
+      await waitFor(async () => ownerHandlerCalls === 1 ? true : undefined, "first handler call");
       const outbox = await waitForOutboxRow(
         controlPlane,
         executions[0]!.id,
         (row) => row.published_at !== null,
       );
       const requested = executionRequestedSchema.parse(outbox.payload);
+      otherWorker = await startWorker({
+        environment,
+        projectId,
+        name: "duplicate-other",
+        handler: async () => {
+          otherHandlerCalls += 1;
+          return { sideEffect: "applied twice" };
+        },
+      });
 
       await publishExecutionRequest(controlPlane, projectId, requested);
-      await waitFor(async () => handlerCalls === 2 ? true : undefined, "duplicate handler call");
-      releaseHandlers?.();
-
+      await waitForProcessedStarts(controlPlane, 2);
+      releaseHandler?.();
       await waitForJobStatus(controlPlane, projectId, jobId, JobStatus.SUCCEEDED);
+
+      await publishExecutionRequest(controlPlane, projectId, requested);
+      await waitForProcessedStarts(controlPlane, 4);
+      await otherWorker.shutdown();
+      await owner.shutdown();
+
       const persisted = await controlPlane.executionRepository.listByJob(jobId);
-      expect(handlerCalls).toBe(2);
+      expect(ownerHandlerCalls).toBe(1);
+      expect(otherHandlerCalls).toBe(0);
       expect(persisted).toHaveLength(1);
       expect(persisted[0]).toMatchObject({
         id: executions[0]!.id,
         status: ExecutionStatus.SUCCEEDED,
         result: { sideEffect: "applied" },
       });
+      await expect(controlPlane.jobRepository.findById(projectId, jobId)).resolves.toMatchObject({
+        status: JobStatus.SUCCEEDED,
+      });
     } finally {
-      releaseHandlers?.();
-      await worker?.shutdown();
+      releaseHandler?.();
+      await otherWorker?.shutdown();
+      await owner?.shutdown();
       await controlPlane.stop();
       await environment.stop();
     }

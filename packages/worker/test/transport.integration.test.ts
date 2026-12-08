@@ -5,8 +5,12 @@ import {
   DEAD_LETTER_QUEUE,
   DeadLetterHeader,
   DeadLetterReason,
+  ExecutionStartDecision,
+  executionStartDecisionRoutingKey,
+  executionStartedSchema,
   workerRegisteredSchema,
   type ExecutionRequestedMessage,
+  type ExecutionStartDecidedMessage,
   type MessageEnvelope,
   type Subscription,
   type WorkerRegisteredMessage,
@@ -110,6 +114,60 @@ describeDocker("RabbitMqWorkerTransport recovery", () => {
     }
 
     expect(recovered).toBe(true);
+  }, TEST_TIMEOUT_MS);
+
+  it("resumes consuming its queues after RabbitMQ returns, without waiting for a publish", async () => {
+    const routingKey = "project.prj_transport_recovery.queue.resubscribed";
+    const message: MessageEnvelope<null, "test.message"> = {
+      messageId: "msg_after_restart",
+      messageType: "test.message",
+      version: 1,
+      occurredAt: "2026-12-08T12:00:00.000Z",
+      correlationId: "prj_transport_recovery",
+      payload: null,
+    };
+    const received: string[] = [];
+    const unsubscribe = await transport.subscribe<null>({
+      queueName: "worker.prj_transport_recovery.resubscribed",
+      routingKey,
+      parsePayload: () => null,
+      onMessage: async (incoming, acknowledgement) => {
+        received.push(incoming.messageId);
+        acknowledgement.ack();
+      },
+    });
+
+    try {
+      await rabbitMq.stopBroker();
+      await rabbitMq.startBroker();
+
+      const deadline = Date.now() + RECOVERY_TIMEOUT_MS;
+      let published = false;
+      while (!published && Date.now() < deadline) {
+        try {
+          const observer = await connect(rabbitMq.connectionString);
+          const channel = await observer.createConfirmChannel();
+          channel.publish(EXECUTIONS_EXCHANGE, routingKey, Buffer.from(JSON.stringify(message)), {
+            contentType: "application/json",
+            persistent: true,
+            type: message.messageType,
+          });
+          await channel.waitForConfirms();
+          await observer.close();
+          published = true;
+        } catch {
+          await new Promise<void>((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
+        }
+      }
+      while (received.length === 0 && Date.now() < deadline) {
+        await new Promise<void>((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
+      }
+
+      expect(published).toBe(true);
+      expect(received).toEqual([message.messageId]);
+    } finally {
+      await unsubscribe();
+    }
   }, TEST_TIMEOUT_MS);
 
   it("closes without hanging while a publish is still waiting for its confirm", async () => {
@@ -242,6 +300,34 @@ describeDocker("RabbitMqWorkerTransport recovery", () => {
     await channel.bindQueue(executionQueueName, EXECUTIONS_EXCHANGE, `project.${projectId}.queue.${queueName}`);
     const registrationQueue = await channel.assertQueue("", { exclusive: true, autoDelete: true });
     await channel.bindQueue(registrationQueue.queue, EXECUTIONS_EXCHANGE, `project.${projectId}.worker.registered`);
+    const startedQueue = await channel.assertQueue("", { exclusive: true, autoDelete: true });
+    await channel.bindQueue(startedQueue.queue, EXECUTIONS_EXCHANGE, `project.${projectId}.execution.started`);
+    await channel.consume(startedQueue.queue, (delivery) => {
+      if (!delivery) {
+        return;
+      }
+      const started = executionStartedSchema.parse(JSON.parse(delivery.content.toString()));
+      const decided: ExecutionStartDecidedMessage = {
+        messageId: `msg_decided_${started.messageId}`,
+        messageType: "execution.start.decided",
+        version: 1,
+        occurredAt: "2026-08-25T12:00:00.500Z",
+        correlationId: started.payload.jobId,
+        payload: {
+          executionId: started.payload.executionId,
+          jobId: started.payload.jobId,
+          workerId: started.payload.workerId,
+          decision: ExecutionStartDecision.ACCEPTED,
+        },
+      };
+      channel.ack(delivery);
+      channel.publish(
+        EXECUTIONS_EXCHANGE,
+        executionStartDecisionRoutingKey(started.payload.projectId, started.payload.workerId),
+        Buffer.from(JSON.stringify(decided)),
+        { contentType: "application/json", persistent: true, type: decided.messageType },
+      );
+    });
 
     let releaseHandler: (() => void) | undefined;
     let resolveHandlerStarted: (() => void) | undefined;

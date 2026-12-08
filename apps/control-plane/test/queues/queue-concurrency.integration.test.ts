@@ -1,7 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { ExecutionStartDecision, type ExecutionStarted, type MessageEnvelope } from "@jobs-architecture/protocol";
 import { createTestPostgres, isDockerAvailable } from "@jobs-architecture/testing";
 import { dispatchJob } from "../../src/executions/application/dispatch-job.js";
 import { handleExecutionStarted } from "../../src/executions/application/handle-execution-started.js";
+import { publishExecutionStartDecision } from "../../src/executions/application/publish-execution-start-decision.js";
 import { RetryCoordinator } from "../../src/executions/application/retry-coordinator.js";
 import { createExecution } from "../../src/executions/domain/execution.js";
 import { ExecutionStatus } from "../../src/executions/domain/execution-status.js";
@@ -233,7 +235,34 @@ describeDocker("queue concurrency limit", () => {
     await expect(statusOf(stuck)).resolves.toBe(JobStatus.CANCELLED);
   }, TEST_TIMEOUT);
 
-  it("answers a late start of a cancelled execution with a cancel request for that worker", async () => {
+  it("cancels a job waiting for its next attempt so the retry is never dispatched", async () => {
+    const queue = await createScenarioQueue(1);
+    const job = await createStoredJob(queue, {
+      status: JobStatus.RETRYING,
+      nextAttemptAt: new Date(NOW.getTime() - 1_000).toISOString(),
+    });
+    await executionRepository.create({
+      ...createExecution({ jobId: job.id }),
+      status: ExecutionStatus.FAILED,
+      finishedAt: NOW.toISOString(),
+    });
+
+    await expect(cancelJob({
+      projectLookup: createProjectLookup(projectRepository),
+      jobRepository,
+      projectId: queue.projectId,
+      jobId: job.id,
+    })).resolves.toMatchObject({ ok: true, job: { status: JobStatus.CANCELLED, nextAttemptAt: null } });
+    await createRetryCoordinator().runOnce(NOW);
+
+    await expect(jobRepository.findById(job.projectId, job.id)).resolves.toMatchObject({
+      status: JobStatus.CANCELLED,
+      nextAttemptAt: null,
+    });
+    await expect(executionRepository.listByJob(job.id)).resolves.toHaveLength(1);
+  }, TEST_TIMEOUT);
+
+  it("rejects a late start of a cancelled execution and tells the worker so", async () => {
     const queue = await createScenarioQueue(1);
     const job = await createStoredJob(queue);
     const dispatched = await dispatch(job);
@@ -251,33 +280,50 @@ describeDocker("queue concurrency limit", () => {
       projectId: queue.projectId,
       jobId: job.id,
     });
-    await outboxService.transaction((transaction) => handleExecutionStarted({
+    const started: ExecutionStarted = {
+      messageId: `late-start-${job.id}`,
+      messageType: "execution.started",
+      version: 1,
+      occurredAt: NOW.toISOString(),
+      correlationId: job.id,
+      payload: {
+        executionId: dispatched.executionId,
+        jobId: job.id,
+        projectId: queue.projectId,
+        workerId: "wrk_550e8400-e29b-41d4-a716-446655440000",
+        startedAt: NOW.toISOString(),
+      },
+    };
+    const published: Array<Readonly<{ routingKey: string; message: MessageEnvelope<unknown, string> }>> = [];
+
+    await expect(outboxService.transaction((transaction) => handleExecutionStarted({
       executionRepository,
       jobRepository,
       jobEventRepository,
-      outboxRepository,
-      message: {
-        messageId: `late-start-${job.id}`,
-        messageType: "execution.started",
-        version: 1,
-        occurredAt: NOW.toISOString(),
+      message: started,
+      database: transaction,
+    }))).resolves.toBe(ExecutionStartDecision.REJECTED);
+    await publishExecutionStartDecision({
+      executionRepository,
+      jobRepository,
+      messageBus: { publish: async (routingKey, message) => { published.push({ routingKey, message }); } },
+      message: started,
+      now: () => NOW,
+    });
+
+    expect(published).toEqual([{
+      routingKey: `project.${queue.projectId}.worker.wrk_550e8400-e29b-41d4-a716-446655440000.execution.start.decided`,
+      message: expect.objectContaining({
+        messageType: "execution.start.decided",
         correlationId: job.id,
         payload: {
           executionId: dispatched.executionId,
           jobId: job.id,
           workerId: "wrk_550e8400-e29b-41d4-a716-446655440000",
-          startedAt: NOW.toISOString(),
+          decision: ExecutionStartDecision.REJECTED,
         },
-      },
-      database: transaction,
-    }));
-
-    const { rows } = await database!.query<{ event_type: string; payload: { payload: { workerId: string } } }>(
-      "SELECT event_type, payload FROM events_outbox WHERE aggregate_id = $1 ORDER BY created_at",
-      [dispatched.executionId],
-    );
-    expect(rows.map(({ event_type }) => event_type)).toEqual(["execution.requested", "execution.cancel.requested"]);
-    expect(rows[1]?.payload.payload.workerId).toBe("wrk_550e8400-e29b-41d4-a716-446655440000");
+      }),
+    }]);
     await expect(statusOf(job)).resolves.toBe(JobStatus.CANCELLED);
     await expect(executionRepository.listByJob(job.id)).resolves.toEqual([
       expect.objectContaining({ status: ExecutionStatus.CANCELLED, workerId: null, startedAt: null }),

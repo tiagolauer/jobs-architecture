@@ -5,7 +5,7 @@ export type ProcessInboxMessageInput = Readonly<{
   database: Database;
   messageId: string;
   messageType: string;
-  handler: (database: DatabaseSession) => Promise<void>;
+  handler: (database: DatabaseSession) => Promise<unknown>;
 }>;
 
 export const processInboxMessage = async ({

@@ -3,6 +3,7 @@ import {
   DEFAULT_EXECUTION_TIMEOUT_MS,
   type MessageBus,
   type MessageEnvelope,
+  type PublishOptions,
   type Subscription,
 } from "@jobs-architecture/protocol";
 import { OutboxPublisher } from "../src/shared/outbox/application/outbox-publisher.js";
@@ -97,10 +98,18 @@ class StubOutboxPublisherRepository implements OutboxPublisherRepository {
 }
 
 class StubMessageBus implements MessageBus {
-  readonly published: Array<Readonly<{ routingKey: string; message: MessageEnvelope<unknown, string> }>> = [];
+  readonly published: Array<Readonly<{
+    routingKey: string;
+    message: MessageEnvelope<unknown, string>;
+    options?: PublishOptions;
+  }>> = [];
 
-  async publish<TPayload>(routingKey: string, message: MessageEnvelope<TPayload, string>): Promise<void> {
-    this.published.push({ routingKey, message });
+  async publish<TPayload>(
+    routingKey: string,
+    message: MessageEnvelope<TPayload, string>,
+    options?: PublishOptions,
+  ): Promise<void> {
+    this.published.push(options ? { routingKey, message, options } : { routingKey, message });
   }
 
   async subscribe<TPayload>(_subscription: Subscription<TPayload>): Promise<() => Promise<void>> {
@@ -125,6 +134,29 @@ describe("OutboxPublisher", () => {
         message: event.payload,
       },
     ]);
+  });
+
+  it("expires execution requests after the configured time and leaves other messages without expiry", async () => {
+    const requests = new StubMessageBus();
+    const cancellations = new StubMessageBus();
+
+    await new OutboxPublisher(new StubOutboxPublisherRepository(), requests, { executionRequestTtlMs: 60_000 })
+      .publishBatch();
+    await new OutboxPublisher(
+      new StubOutboxPublisherRepository(cancellationEvent),
+      cancellations,
+      { executionRequestTtlMs: 60_000 },
+    ).publishBatch();
+
+    expect(requests.published).toEqual([{
+      routingKey: "project.prj_1.queue.emails",
+      message: event.payload,
+      options: { expiresInMs: 60_000 },
+    }]);
+    expect(cancellations.published).toEqual([{
+      routingKey: "project.prj_1.worker.wrk_1.execution.cancel.requested",
+      message: cancellationEvent.payload,
+    }]);
   });
 
   it("publishes cancellation requests to the assigned worker", async () => {

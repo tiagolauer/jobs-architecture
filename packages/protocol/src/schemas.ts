@@ -2,6 +2,7 @@ import { z } from "zod";
 import { messageEnvelopeSchema } from "./envelope.js";
 import {
   DEFAULT_EXECUTION_TIMEOUT_MS,
+  ExecutionStartDecision,
   MAX_EXECUTION_TIMEOUT_MS,
   type JsonValue,
 } from "./types.js";
@@ -47,8 +48,16 @@ export const executionCancelledPayloadSchema = z.object({
 export const executionStartedPayloadSchema = z.object({
   executionId: identifier,
   jobId: identifier,
+  projectId: identifier,
   workerId: identifier,
   startedAt: timestamp,
+}).strict();
+
+export const executionStartDecidedPayloadSchema = z.object({
+  executionId: identifier,
+  jobId: identifier,
+  workerId: identifier,
+  decision: z.enum([ExecutionStartDecision.ACCEPTED, ExecutionStartDecision.REJECTED]),
 }).strict();
 
 export const executionSucceededPayloadSchema = z.object({
@@ -101,6 +110,10 @@ export const executionStartedSchema = messageEnvelopeSchema(executionStartedPayl
   messageType: z.literal("execution.started"),
 });
 
+export const executionStartDecidedSchema = messageEnvelopeSchema(executionStartDecidedPayloadSchema).extend({
+  messageType: z.literal("execution.start.decided"),
+});
+
 export const executionSucceededSchema = messageEnvelopeSchema(executionSucceededPayloadSchema).extend({
   messageType: z.literal("execution.succeeded"),
 });
@@ -122,6 +135,7 @@ export const protocolMessageSchema = z.union([
   executionCancelRequestedSchema,
   executionCancelledSchema,
   executionStartedSchema,
+  executionStartDecidedSchema,
   executionSucceededSchema,
   executionFailedSchema,
   workerRegisteredSchema,
@@ -149,6 +163,7 @@ export type ExecutionRequested = z.infer<typeof executionRequestedSchema>;
 export type ExecutionCancelRequested = z.infer<typeof executionCancelRequestedSchema>;
 export type ExecutionCancelled = z.infer<typeof executionCancelledSchema>;
 export type ExecutionStarted = z.infer<typeof executionStartedSchema>;
+export type ExecutionStartDecided = z.infer<typeof executionStartDecidedSchema>;
 export type ExecutionSucceeded = z.infer<typeof executionSucceededSchema>;
 export type ExecutionFailed = z.infer<typeof executionFailedSchema>;
 export type WorkerRegistered = z.infer<typeof workerRegisteredSchema>;

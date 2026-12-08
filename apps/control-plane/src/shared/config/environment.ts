@@ -3,6 +3,7 @@ export type Environment = Readonly<{
   rabbitMqUrl: string;
   port: number;
   retentionDays: number;
+  dispatchRedeliverySeconds: number;
   shutdownTimeoutMs: number;
   adminToken: string;
   logLevel: LogLevel;
@@ -27,6 +28,12 @@ type IntegerRule = Readonly<{
 
 const PORT_RULE: IntegerRule = { name: "PORT", defaultValue: 3000, minimum: 1, maximum: 65_535 };
 const RETENTION_DAYS_RULE: IntegerRule = { name: "RETENTION_DAYS", defaultValue: 7, minimum: 0, maximum: 3_650 };
+const DISPATCH_REDELIVERY_SECONDS_RULE: IntegerRule = {
+  name: "DISPATCH_REDELIVERY_SECONDS",
+  defaultValue: 60,
+  minimum: 0,
+  maximum: 86_400,
+};
 const SHUTDOWN_TIMEOUT_MS_RULE: IntegerRule = {
   name: "SHUTDOWN_TIMEOUT_MS",
   defaultValue: 30_000,
@@ -100,6 +107,7 @@ export const loadEnvironment = (source: EnvironmentSource): LoadEnvironmentResul
     rabbitMqUrl: readRequired(source, "RABBITMQ_URL", errors),
     port: readInteger(source, PORT_RULE, errors),
     retentionDays: readInteger(source, RETENTION_DAYS_RULE, errors),
+    dispatchRedeliverySeconds: readInteger(source, DISPATCH_REDELIVERY_SECONDS_RULE, errors),
     shutdownTimeoutMs: readInteger(source, SHUTDOWN_TIMEOUT_MS_RULE, errors),
     adminToken: readAdminToken(source, errors),
     logLevel: readLogLevel(source, errors),

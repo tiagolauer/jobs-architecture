@@ -16,6 +16,7 @@ describe("loadEnvironment", () => {
         rabbitMqUrl: required.RABBITMQ_URL,
         port: 3000,
         retentionDays: 7,
+        dispatchRedeliverySeconds: 60,
         shutdownTimeoutMs: 30_000,
         adminToken: required.ADMIN_TOKEN,
         logLevel: "info",
@@ -28,11 +29,18 @@ describe("loadEnvironment", () => {
       ...required,
       PORT: "8080",
       RETENTION_DAYS: "0",
+      DISPATCH_REDELIVERY_SECONDS: "0",
       SHUTDOWN_TIMEOUT_MS: "5000",
       LOG_LEVEL: "debug",
     })).toMatchObject({
       ok: true,
-      environment: { port: 8080, retentionDays: 0, shutdownTimeoutMs: 5_000, logLevel: "debug" },
+      environment: {
+        port: 8080,
+        retentionDays: 0,
+        dispatchRedeliverySeconds: 0,
+        shutdownTimeoutMs: 5_000,
+        logLevel: "debug",
+      },
     });
   });
 
@@ -41,6 +49,7 @@ describe("loadEnvironment", () => {
       RABBITMQ_URL: " ",
       PORT: "70000",
       RETENTION_DAYS: "seven",
+      DISPATCH_REDELIVERY_SECONDS: "86401",
       SHUTDOWN_TIMEOUT_MS: "1.5",
       ADMIN_TOKEN: "too-short",
       LOG_LEVEL: "verbose",
@@ -52,6 +61,7 @@ describe("loadEnvironment", () => {
           "RABBITMQ_URL is required",
           "PORT must be an integer between 1 and 65535",
           "RETENTION_DAYS must be an integer between 0 and 3650",
+          "DISPATCH_REDELIVERY_SECONDS must be an integer between 0 and 86400",
           "SHUTDOWN_TIMEOUT_MS must be an integer between 1000 and 600000",
           "ADMIN_TOKEN is required and must have at least 32 characters",
           "LOG_LEVEL must be one of fatal, error, warn, info, debug, trace, silent",

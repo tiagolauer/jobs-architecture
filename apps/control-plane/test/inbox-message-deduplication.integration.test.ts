@@ -510,7 +510,13 @@ describeDocker("inbox message deduplication", () => {
       version: 1,
       occurredAt: startedAt,
       correlationId: job.id,
-      payload: { executionId: execution.id, jobId: job.id, workerId: "wrk_cancelling_start", startedAt },
+      payload: {
+        executionId: execution.id,
+        jobId: job.id,
+        projectId: job.projectId,
+        workerId: "wrk_cancelling_start",
+        startedAt,
+      },
     };
     const secondMessage: ExecutionStarted = {
       ...firstMessage,
