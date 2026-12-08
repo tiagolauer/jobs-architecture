@@ -27,6 +27,7 @@ export const handleWorkerRegistered = async ({
       queues: message.payload.queues,
       capabilities: message.payload.capabilities,
       runtimeVersion: message.payload.runtimeVersion,
+      protocolRevision: message.payload.protocolRevision,
     },
     database,
   });

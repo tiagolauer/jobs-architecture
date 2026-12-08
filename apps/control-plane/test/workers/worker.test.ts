@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
+import { PROTOCOL_REVISION } from "@jobs-architecture/protocol";
 import { handleWorkerRegistered } from "../../src/workers/application/handle-worker-registered.js";
 import { registerWorker } from "../../src/workers/application/register-worker.js";
 import type { WorkerRepository } from "../../src/workers/application/worker-repository.js";
 import {
   createWorker,
   getWorkerStatus,
+  speaksCurrentProtocol,
   type Worker,
   WorkerStatus,
 } from "../../src/workers/domain/worker.js";
@@ -19,6 +21,37 @@ class InMemoryWorkerRepository implements WorkerRepository {
     this.workers.set(worker.id, worker);
   }
 }
+
+describe("speaksCurrentProtocol", () => {
+  const register = (protocolRevision: number | undefined): Worker => {
+    const created = createWorker({
+      projectId: "prj_550e8400-e29b-41d4-a716-446655440000",
+      name: "email-worker",
+      queues: ["emails"],
+      capabilities: [],
+      runtimeVersion: "v24.0.0",
+      protocolRevision,
+    });
+
+    if (!created.ok) {
+      throw new Error("Worker creation should succeed");
+    }
+
+    return created.worker;
+  };
+
+  it("accepts only the revision the control plane was built with", () => {
+    expect(speaksCurrentProtocol(register(PROTOCOL_REVISION))).toBe(true);
+    expect(speaksCurrentProtocol(register(PROTOCOL_REVISION + 1))).toBe(false);
+  });
+
+  it("treats a worker that never announced a revision as incompatible", () => {
+    const worker = register(undefined);
+
+    expect(worker.protocolRevision).toBeNull();
+    expect(speaksCurrentProtocol(worker)).toBe(false);
+  });
+});
 
 describe("createWorker", () => {
   it("creates a registered worker with its advertised queues and capabilities", () => {

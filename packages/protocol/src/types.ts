@@ -93,6 +93,7 @@ export type WorkerRegisteredPayload = Readonly<{
   queues: readonly string[];
   capabilities: readonly string[];
   runtimeVersion: string;
+  protocolRevision?: number;
 }>;
 
 export type WorkerHeartbeatPayload = Readonly<{

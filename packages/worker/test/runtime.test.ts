@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { PROTOCOL_REVISION, workQueueName } from "@jobs-architecture/protocol";
 import type {
   ExecutionCancelRequestedPayload,
   ExecutionRequestedPayload,
@@ -275,7 +276,26 @@ describe("worker runtime", () => {
       queues: ["emails"],
       capabilities: ["email.send"],
       runtimeVersion: process.version,
+      protocolRevision: PROTOCOL_REVISION,
     });
+  });
+
+  it("consumes the work queue shared by the project, whatever the worker is called", async () => {
+    const workQueueOf = async (name: string): Promise<string | undefined> => {
+      const transport = new InMemoryWorkerTransport();
+      const worker = createWorker({ projectId: "prj_example", name, queues: ["emails"], transport });
+
+      worker.handle("email.send", async () => null);
+      await worker.start();
+      await worker.shutdown();
+
+      return transport.subscribed
+        .find(({ routingKey }) => routingKey === "project.prj_example.queue.emails")
+        ?.queueName;
+    };
+
+    await expect(workQueueOf("email-worker")).resolves.toBe(workQueueName("prj_example", "emails"));
+    await expect(workQueueOf("another-worker")).resolves.toBe("work.prj_example.emails");
   });
 
   it("finishes startup before a concurrent shutdown without reopening transport or leaving consumers", async () => {

@@ -9,6 +9,7 @@ import {
   executionStartDecisionRoutingKey,
   executionStartedSchema,
   workerRegisteredSchema,
+  workQueueName,
   type ExecutionRequestedMessage,
   type ExecutionStartDecidedMessage,
   type MessageEnvelope,
@@ -292,7 +293,7 @@ describeDocker("RabbitMqWorkerTransport recovery", () => {
     const projectId = "prj_drain_readiness";
     const workerName = "drain-readiness-worker";
     const queueName = "default";
-    const executionQueueName = `worker.${projectId}.${workerName}.${queueName}`;
+    const executionQueueName = workQueueName(projectId, queueName);
     const observer = await connect(rabbitMq.connectionString);
     const channel = await observer.createConfirmChannel();
     await channel.assertExchange(EXECUTIONS_EXCHANGE, "topic", { durable: true });

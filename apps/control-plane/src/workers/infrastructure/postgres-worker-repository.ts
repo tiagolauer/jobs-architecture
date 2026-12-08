@@ -10,6 +10,7 @@ type WorkerRow = Readonly<{
   queues: string[];
   capabilities: string[];
   runtime_version: string;
+  protocol_revision: number | null;
   registered_at: Date;
   last_heartbeat: Date | null;
 }>;
@@ -21,6 +22,7 @@ const toWorker = (row: WorkerRow): Worker => ({
   queues: row.queues,
   capabilities: row.capabilities,
   runtimeVersion: row.runtime_version,
+  protocolRevision: row.protocol_revision,
   registeredAt: row.registered_at.toISOString(),
   lastHeartbeat: row.last_heartbeat?.toISOString() ?? null,
 });
@@ -31,9 +33,11 @@ export class PostgresWorkerRepository implements WorkerRepository {
   async create(worker: Worker, database: DatabaseSession = this.database): Promise<void> {
     await database.query(
       `INSERT INTO ${WORKERS_TABLE} (
-        id, project_id, name, queues, capabilities, runtime_version, registered_at, last_heartbeat
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-      ON CONFLICT (id) DO NOTHING`,
+        id, project_id, name, queues, capabilities, runtime_version, protocol_revision, registered_at, last_heartbeat
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+      ON CONFLICT (id) DO UPDATE
+      SET runtime_version = EXCLUDED.runtime_version, protocol_revision = EXCLUDED.protocol_revision
+      WHERE ${WORKERS_TABLE}.project_id = EXCLUDED.project_id`,
       [
         worker.id,
         worker.projectId,
@@ -41,6 +45,7 @@ export class PostgresWorkerRepository implements WorkerRepository {
         worker.queues,
         worker.capabilities,
         worker.runtimeVersion,
+        worker.protocolRevision,
         worker.registeredAt,
         worker.lastHeartbeat,
       ],
@@ -53,7 +58,7 @@ export class PostgresWorkerRepository implements WorkerRepository {
     database: DatabaseSession = this.database,
   ): Promise<Worker | undefined> {
     const { rows } = await database.query<WorkerRow>(
-      `SELECT id, project_id, name, queues, capabilities, runtime_version, registered_at, last_heartbeat
+      `SELECT id, project_id, name, queues, capabilities, runtime_version, protocol_revision, registered_at, last_heartbeat
       FROM ${WORKERS_TABLE}
       WHERE project_id = $1 AND id = $2`,
       [projectId, workerId],
@@ -64,7 +69,7 @@ export class PostgresWorkerRepository implements WorkerRepository {
 
   async list({ projectId, heartbeatSince, heartbeatBefore, limit }: WorkerListFilter): Promise<readonly Worker[]> {
     const { rows } = await this.database.query<WorkerRow>(
-      `SELECT id, project_id, name, queues, capabilities, runtime_version, registered_at, last_heartbeat
+      `SELECT id, project_id, name, queues, capabilities, runtime_version, protocol_revision, registered_at, last_heartbeat
       FROM ${WORKERS_TABLE}
       WHERE project_id = $1
         AND ($2::timestamptz IS NULL OR last_heartbeat > $2)

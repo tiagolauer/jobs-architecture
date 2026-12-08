@@ -204,6 +204,8 @@ describe("listing HTTP routes", () => {
       queues: ["emails"],
       capabilities: ["demo.echo"],
       runtimeVersion: "v24.0.0",
+      protocolRevision: null,
+      protocolCompatible: false,
       registeredAt: stale.registeredAt,
       lastHeartbeat: "2026-01-01T00:00:00.000Z",
       status: "offline",

@@ -8,7 +8,7 @@ import { drainWorker } from "../application/drain-worker.js";
 import { getWorker } from "../application/get-worker.js";
 import { listWorkers } from "../application/list-workers.js";
 import type { WorkerRepository } from "../application/worker-repository.js";
-import { getWorkerStatus, WorkerStatus, type Worker } from "../domain/worker.js";
+import { getWorkerStatus, speaksCurrentProtocol, WorkerStatus, type Worker } from "../domain/worker.js";
 
 type WorkerParams = Readonly<{
   projectId: string;
@@ -35,6 +35,8 @@ const toResponse = (worker: Worker, now: Date) => ({
   queues: worker.queues,
   capabilities: worker.capabilities,
   runtimeVersion: worker.runtimeVersion,
+  protocolRevision: worker.protocolRevision,
+  protocolCompatible: speaksCurrentProtocol(worker),
   registeredAt: worker.registeredAt,
   lastHeartbeat: worker.lastHeartbeat,
   status: getWorkerStatus(worker, now),

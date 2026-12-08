@@ -1,15 +1,13 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { controlPlaneMigrations } from "../src/migrations.js";
 import { createTestPostgres, isDockerAvailable } from "@jobs-architecture/testing";
 import { createProject } from "../src/projects/domain/project.js";
 import { PostgresProjectRepository } from "../src/projects/infrastructure/postgres-project-repository.js";
-import { projectsMigration } from "../src/projects/infrastructure/projects-migration.js";
 import { createDatabase } from "../src/shared/database/factory.js";
 import { migrate } from "../src/shared/database/migrate.js";
 import type { Database } from "../src/shared/database/types.js";
 import { createWorker } from "../src/workers/domain/worker.js";
-import { workersMigration } from "../src/workers/infrastructure/workers-migration.js";
 import { PostgresWorkerRepository } from "../src/workers/infrastructure/postgres-worker-repository.js";
-import { workerHeartbeatMigration } from "../src/workers/infrastructure/worker-heartbeat-migration.js";
 
 type WorkerRow = Readonly<{
   id: string;
@@ -34,7 +32,7 @@ describeDocker("PostgresWorkerRepository", () => {
   beforeAll(async () => {
     postgres = await createTestPostgres();
     database = createDatabase({ connectionString: postgres.connectionString });
-    await migrate(database, [projectsMigration, workersMigration, workerHeartbeatMigration]);
+    await migrate(database, controlPlaneMigrations);
     projectRepository = new PostgresProjectRepository(database);
     workerRepository = new PostgresWorkerRepository(database);
   }, TEST_TIMEOUT);
@@ -84,5 +82,48 @@ describeDocker("PostgresWorkerRepository", () => {
         registered_at: new Date(created.worker.registeredAt),
       },
     ]);
+  });
+
+  it("refreshes the runtime and protocol revision when a worker registers again", async () => {
+    if (!projectRepository || !workerRepository) {
+      throw new Error("Worker repository was not initialized");
+    }
+
+    const project = createProject({ slug: "workers-upgraded" });
+    const otherProject = createProject({ slug: "workers-other" });
+    const created = createWorker({
+      projectId: project.id,
+      name: "email-worker",
+      queues: ["emails"],
+      capabilities: ["send-email"],
+      runtimeVersion: "v22.14.0",
+    });
+
+    if (!created.ok) {
+      throw new Error("Worker creation should succeed");
+    }
+
+    await projectRepository.create(project);
+    await projectRepository.create(otherProject);
+    await workerRepository.create(created.worker);
+    await expect(workerRepository.findById(project.id, created.worker.id)).resolves.toMatchObject({
+      runtimeVersion: "v22.14.0",
+      protocolRevision: null,
+    });
+
+    await workerRepository.create({ ...created.worker, runtimeVersion: "v24.0.0", protocolRevision: 1 });
+    await workerRepository.create({
+      ...created.worker,
+      projectId: otherProject.id,
+      runtimeVersion: "v99.0.0",
+      protocolRevision: 9,
+    });
+
+    await expect(workerRepository.findById(project.id, created.worker.id)).resolves.toMatchObject({
+      runtimeVersion: "v24.0.0",
+      protocolRevision: 1,
+      registeredAt: created.worker.registeredAt,
+    });
+    await expect(workerRepository.findById(otherProject.id, created.worker.id)).resolves.toBeUndefined();
   });
 });

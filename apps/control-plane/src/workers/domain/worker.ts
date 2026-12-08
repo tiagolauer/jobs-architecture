@@ -1,3 +1,4 @@
+import { PROTOCOL_REVISION } from "@jobs-architecture/protocol";
 import { createId, isResourceId } from "../../shared/ids/id.js";
 
 export type Worker = Readonly<{
@@ -7,6 +8,7 @@ export type Worker = Readonly<{
   queues: readonly string[];
   capabilities: readonly string[];
   runtimeVersion: string;
+  protocolRevision: number | null;
   registeredAt: string;
   lastHeartbeat: string | null;
 }>;
@@ -18,6 +20,7 @@ export type CreateWorkerInput = Readonly<{
   queues: readonly string[];
   capabilities: readonly string[];
   runtimeVersion: string;
+  protocolRevision?: number;
 }>;
 
 export type InvalidWorkerRegistrationError = Readonly<{
@@ -54,6 +57,7 @@ export const createWorker = (input: CreateWorkerInput): CreateWorkerResult => {
       queues: input.queues,
       capabilities: input.capabilities,
       runtimeVersion: input.runtimeVersion,
+      protocolRevision: input.protocolRevision ?? null,
       registeredAt: new Date().toISOString(),
       lastHeartbeat: null,
     },
@@ -68,6 +72,8 @@ export const WorkerStatus = {
 export type WorkerStatus = (typeof WorkerStatus)[keyof typeof WorkerStatus];
 
 export const DEFAULT_WORKER_TIMEOUT_MS = 30_000;
+
+export const speaksCurrentProtocol = (worker: Worker): boolean => worker.protocolRevision === PROTOCOL_REVISION;
 
 export const getWorkerStatus = (
   worker: Worker,

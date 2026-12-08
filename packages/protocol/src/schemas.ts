@@ -82,6 +82,7 @@ export const workerRegisteredPayloadSchema = z.object({
   queues: z.array(identifier).min(1),
   capabilities: z.array(identifier),
   runtimeVersion: identifier,
+  protocolRevision: z.number().int().min(1).optional(),
 }).strict();
 
 export const workerHeartbeatPayloadSchema = z.object({

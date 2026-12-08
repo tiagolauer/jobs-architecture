@@ -5,6 +5,8 @@ import {
   executionStartDecidedPayloadSchema,
   executionStartDecisionRoutingKey,
   ExecutionStartDecision,
+  PROTOCOL_REVISION,
+  workQueueName,
   type ExecutionCancelRequestedPayload,
   type ExecutionCancelledMessage,
   type ExecutionFailedMessage,
@@ -49,9 +51,6 @@ export type WorkerRuntimeOptions = Readonly<{
   sleep?: (delayMs: number) => Promise<void>;
   now?: () => Date;
 }>;
-
-const workerQueueName = (projectId: string, name: string, queue: string): string =>
-  `worker.${projectId}.${name}.${queue}`;
 
 const workerCancellationQueueName = (projectId: string, workerId: string): string =>
   `worker.${projectId}.${workerId}.cancellations`;
@@ -237,7 +236,7 @@ export class WorkerRuntime {
 
       for (const queue of this.options.queues) {
         const unsubscribe = await this.options.transport.subscribe<ExecutionRequestedPayload>({
-          queueName: workerQueueName(this.options.projectId, this.options.name, queue),
+          queueName: workQueueName(this.options.projectId, queue),
           routingKey: executionRoutingKey(this.options.projectId, queue),
           prefetch: this.options.concurrency,
           parsePayload: (payload) => executionRequestedPayloadSchema.parse(payload),
@@ -455,6 +454,7 @@ export class WorkerRuntime {
         queues: this.options.queues,
         capabilities: this.options.registry.capabilities,
         runtimeVersion: process.version,
+        protocolRevision: PROTOCOL_REVISION,
       },
     };
     await this.options.transport.publish(workerRegistrationRoutingKey(this.options.projectId), message);

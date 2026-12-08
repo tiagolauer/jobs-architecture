@@ -21,19 +21,36 @@ import {
 
 const describeDocker = isDockerAvailable() ? describe : describe.skip;
 
-const waitForProcessedStarts = (controlPlane: ControlPlaneHarness, expected: number): Promise<true> =>
-  waitFor(async () => {
-    const { rows } = await controlPlane.database.query<{ processed: string }>(
-      `SELECT COUNT(*) AS processed
-      FROM ${MESSAGING_INBOX_TABLE}
-      WHERE message_type = 'execution.started' AND processed_at IS NOT NULL`,
-    );
+const countProcessedStarts = async (controlPlane: ControlPlaneHarness): Promise<number> => {
+  const { rows } = await controlPlane.database.query<{ processed: string }>(
+    `SELECT COUNT(*) AS processed
+    FROM ${MESSAGING_INBOX_TABLE}
+    WHERE message_type = 'execution.started' AND processed_at IS NOT NULL`,
+  );
 
-    return Number(rows[0]?.processed) >= expected ? true : undefined;
+  return Number(rows[0]?.processed);
+};
+
+const publishCopiesUntilAnotherStartIsProcessed = async (
+  controlPlane: ControlPlaneHarness,
+  projectId: string,
+  requested: Parameters<typeof publishExecutionRequest>[2],
+): Promise<void> => {
+  const expected = await countProcessedStarts(controlPlane) + 1;
+
+  await waitFor(async () => {
+    if (await countProcessedStarts(controlPlane) >= expected) {
+      return true;
+    }
+
+    await publishExecutionRequest(controlPlane, projectId, requested);
+
+    return undefined;
   }, `${expected} processed execution.started messages`);
+};
 
 describeDocker("duplicate execution delivery", () => {
-  it("runs the handler once when the same request reaches the owner, another worker and a finished execution", async () => {
+  it("runs the handler once when copies of the request reach the owner, another worker and a finished execution", async () => {
     const environment = await createFailureEnvironment();
     const controlPlane = await environment.startControlPlane();
     let owner: Awaited<ReturnType<typeof startWorker>> | undefined;
@@ -82,13 +99,11 @@ describeDocker("duplicate execution delivery", () => {
         },
       });
 
-      await publishExecutionRequest(controlPlane, projectId, requested);
-      await waitForProcessedStarts(controlPlane, 2);
+      await publishCopiesUntilAnotherStartIsProcessed(controlPlane, projectId, requested);
       releaseHandler?.();
       await waitForJobStatus(controlPlane, projectId, jobId, JobStatus.SUCCEEDED);
 
-      await publishExecutionRequest(controlPlane, projectId, requested);
-      await waitForProcessedStarts(controlPlane, 4);
+      await publishCopiesUntilAnotherStartIsProcessed(controlPlane, projectId, requested);
       await otherWorker.shutdown();
       await owner.shutdown();
 
