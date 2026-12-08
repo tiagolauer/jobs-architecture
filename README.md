@@ -17,7 +17,7 @@ Issues and pull requests are welcome. There is no support commitment. To report 
 - Detects crashed workers through heartbeat-renewed leases and retries their work with a higher fencing token.
 - Enforces a per-queue concurrency limit, execution timeouts and cooperative cancellation.
 - Lets operators pause and resume queues and drain workers.
-- Authenticates every API call with an admin token or a per-project API key.
+- Authenticates every API call with an admin token or a per-project API key, and can require workers to sign what they publish with a per-project key.
 - Exposes health probes and Prometheus metrics, dead-letters rejected messages and trims operational tables.
 
 ## Repository layout
@@ -96,6 +96,7 @@ docker compose -f infra/docker/compose.yaml --profile app up -d --build
 | `RABBITMQ_URL` | required | RabbitMQ connection string. |
 | `ADMIN_TOKEN` | required | Bearer token for administrative access. At least 32 characters. |
 | `METRICS_TOKEN` | unset | When set, `GET /metrics` requires it as a bearer token. At least 32 characters. |
+| `WORKER_KEY_SECRET` | unset | Master secret from which per-project worker keys are derived. At least 32 characters. Without it workers cannot be required to sign their messages. |
 | `PORT` | `3000` | HTTP port. |
 | `LOG_LEVEL` | `info` | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent`. |
 | `RETENTION_DAYS` | `7` | Age after which published outbox rows, processed inbox rows, stored dead letters and events of finished jobs are deleted. `0` disables the sweeper. |
@@ -117,7 +118,7 @@ Run `runner` without arguments for the full command list.
 
 ### Worker
 
-`createWorker` reads `RABBITMQ_URL` unless a transport is injected. `concurrency` bounds the handlers one process runs at a time; without it the process runs every delivery it receives and relies on the queue limit. The example worker reads it from `WORKER_CONCURRENCY`.
+`createWorker` reads `RABBITMQ_URL` unless a transport is injected, and signs every message it publishes when given `workerKey` or `RUNNER_WORKER_KEY`. `concurrency` bounds the handlers one process runs at a time; without it the process runs every delivery it receives and relies on the queue limit. The example worker reads it from `WORKER_CONCURRENCY`.
 
 A handler receives the payload and a context with the execution and job ids, the attempt, the fencing token, an `AbortSignal` and, when the job was submitted with one, the caller's `traceparent`.
 
@@ -149,6 +150,8 @@ All `/api` routes require `Authorization: Bearer <token>`. The admin token can c
 | `POST`, `GET /api/v1/projects/:projectId/schedules` | Create or list recurring schedules. A schedule takes `name`, `queue`, `cron` (five fields, UTC), `type`, `payload` and the same `options` as a job. |
 | `GET`, `DELETE /api/v1/projects/:projectId/schedules/:scheduleId` | Get or delete a schedule. |
 | `POST /api/v1/projects/:projectId/schedules/:scheduleId/pause`, `/resume` | Stop or restart a schedule. Resuming continues from the present; missed runs are not replayed. |
+| `POST /api/v1/projects/:projectId/worker-key` | Issue a new worker key and return it. From then on the project's workers must sign their messages. The previous key stays valid until the next rotation. |
+| `GET /api/v1/projects/:projectId/worker-key` | Report whether worker signatures are required and the current key version. |
 | `GET /api/v1/projects/:projectId/workers` | List workers. Filter: `status` (`online`, `offline`). |
 | `GET /api/v1/projects/:projectId/workers/:workerId` | Get a worker, including the protocol revision it announced and whether it matches the control plane. |
 | `POST /api/v1/projects/:projectId/workers/:workerId/drain` | Ask a worker to finish its active work and stop. |
@@ -197,7 +200,7 @@ Integration, end-to-end and failure suites start PostgreSQL and RabbitMQ through
 
 ## Known limits
 
-- Workers authenticate only with their RabbitMQ credentials. Isolation between projects on the worker side depends on broker permissions.
+- Worker signatures are opt-in per project and cover only what workers publish. Messages from the control plane to workers are not signed, and payloads are not encrypted, so a shared broker still needs its own permissions.
 - While no worker serves a queue, its dispatched jobs keep their concurrency slots. Requests are delivered again automatically, but only cancelling the jobs frees the slots.
 - Handlers do not start while the control plane is down: a worker waits for its start to be accepted.
 - Cancellation and timeouts are cooperative: a handler that ignores its `AbortSignal` keeps running.

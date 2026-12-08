@@ -42,7 +42,7 @@ This was the first version. Replaced because rotating meant downtime: the old ke
 - Keys have no scopes or expiry. Every key of a project can do everything in it, including issuing and revoking keys.
 - A lost key cannot be recovered, only replaced by the admin or by the current key holder.
 - Projects created before this decision have no key until one is issued with the admin token.
-- Workers do not use the HTTP API. They are authorized only by their RabbitMQ credentials, and the project ID they announce is trusted. Isolating projects on the worker side requires broker permissions or separate virtual hosts.
+- Workers do not use the HTTP API. They are authorized by their RabbitMQ credentials and, once the project has a worker key, by the signature on every message they publish. See [ADR 033](033-worker-message-signatures.md).
 - TLS termination is outside the control plane; tokens must not travel over plain HTTP.
 
 ## Related
