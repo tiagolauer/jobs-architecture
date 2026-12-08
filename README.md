@@ -193,10 +193,22 @@ All workers of a project consume a queue from one RabbitMQ queue, `work.{project
 pnpm typecheck
 pnpm test            # unit, architecture and integration tests
 pnpm test:e2e        # builds, then runs tests/e2e, including the real server process
-pnpm test:failures   # worker crash, broker outage, control plane restart, duplicates
+pnpm test:failures   # worker crash, broker and database outages, control plane restart, two control planes, duplicates
+pnpm test:load       # 300 jobs through two workers; prints throughput and start latency
 ```
 
-Integration, end-to-end and failure suites start PostgreSQL and RabbitMQ through Testcontainers and are skipped when Docker is not running.
+Integration, end-to-end, failure and load suites start PostgreSQL and RabbitMQ through Testcontainers and are skipped when Docker is not running.
+
+### Measured
+
+One run of `pnpm test:load` on a GitHub-hosted runner, December 2026: 300 no-op jobs, two workers, queue concurrency 20, everything in one process next to its containers.
+
+| | p50 | p95 | p99 | max |
+| --- | --- | --- | --- | --- |
+| Start handshake, as the worker sees it | 31 ms | 95 ms | 120 ms | 127 ms |
+| Dispatch to start | 886 ms | 971 ms | 1010 ms | 1043 ms |
+
+Throughput was 19.8 jobs per second. The handshake is not what bounds it: a dispatched job waits for the next pass of the outbox publisher, which polls once a second, so each of the 20 slots turns over about once per second. This is one sample on shared hardware, useful for proportions and not as a benchmark.
 
 ## Known limits
 

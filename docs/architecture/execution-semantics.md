@@ -122,6 +122,18 @@ Inbox rows are deleted after the retention window. A message redelivered later t
 
 Heartbeat renewal requires the current worker ID, lease ID, and fencing token. A stale worker cannot renew an old lease, but it may still reach external systems. Those systems must validate the fencing token or use their own idempotency mechanism; the platform provides the token but cannot enforce it universally.
 
+### PostgreSQL unavailable
+
+While the database refuses connections, the API answers `500` and every consumer fails before it changes anything. Worker reports are requeued after the one-second pause and stay in RabbitMQ, so nothing a worker finished is lost. When the database returns, the reports are applied through the Inbox as usual. The failure suite covers a report that arrives during the outage: it is applied once and the handler does not run again.
+
+The lease does not stop while the database is down. Heartbeats cannot renew it, and an outage longer than the lease lets the reaper abandon the Execution once it can run again, possibly before the late report is processed. The Job is then retried and the first report becomes a terminal conflict. This is the at-least-once window, not a new one.
+
+The connection pool reports an error on an idle connection as a warning and replaces the connection. Before that was handled, the same event ended the process.
+
+### More than one control plane
+
+Several control planes can share one database and broker. Dispatch, retry, lease recovery and the Outbox claim rows with `FOR UPDATE SKIP LOCKED`, consumers compete on the same queues, and the Inbox absorbs a report delivered to two of them. The failure suite runs two instances against 40 Jobs and checks that each Job has one Execution and one handler run. In-process metrics are per instance.
+
 ## Related
 
 - [Architecture overview](overview.md)
