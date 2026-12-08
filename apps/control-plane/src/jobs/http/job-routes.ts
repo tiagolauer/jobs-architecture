@@ -17,7 +17,7 @@ import type { Queue } from "../../queues/domain/queue.js";
 import { decodeJobCursor, encodeJobCursor } from "./job-cursor.js";
 import type { JobRepository } from "../application/job-repository.js";
 import { submitJob } from "../application/submit-job.js";
-import type { JobOptions, JsonValue } from "../domain/job.js";
+import { MAX_JOB_PRIORITY, MIN_JOB_PRIORITY, priorityOf, type JobOptions, type JsonValue } from "../domain/job.js";
 
 type JobParams = Readonly<{
   projectId: string;
@@ -67,6 +67,7 @@ const jobBodySchema = {
       properties: {
         maxAttempts: { type: "integer", minimum: 1 },
         timeoutMs: { type: "integer", minimum: 1, maximum: MAX_EXECUTION_TIMEOUT_MS },
+        priority: { type: "integer", minimum: MIN_JOB_PRIORITY, maximum: MAX_JOB_PRIORITY },
       },
     },
   },
@@ -84,13 +85,21 @@ const listJobsQuerySchema = {
 };
 
 const toResponse = (
-  job: Readonly<{ id: string; type: string; status: string; scheduledAt: Date | null; createdAt: string }>,
+  job: Readonly<{
+    id: string;
+    type: string;
+    status: string;
+    options: JobOptions;
+    scheduledAt: Date | null;
+    createdAt: string;
+  }>,
   queue: string,
 ) => ({
   id: job.id,
   type: job.type,
   status: job.status,
   queue,
+  priority: priorityOf(job),
   scheduledAt: job.scheduledAt?.toISOString() ?? null,
   createdAt: job.createdAt,
 });
@@ -100,6 +109,7 @@ const toGetResponse = (
     id: string;
     type: string;
     status: string;
+    options: JobOptions;
     scheduledAt: Date | null;
     nextAttemptAt: string | null;
     createdAt: string;

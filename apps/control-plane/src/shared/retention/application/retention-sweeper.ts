@@ -1,5 +1,6 @@
 export type RetentionTarget = Readonly<{
   name: string;
+  retentionMs: number;
   deleteExpired: (cutoff: Date, limit: number) => Promise<number>;
 }>;
 
@@ -7,7 +8,6 @@ export type RetentionSweepResult = Readonly<Record<string, number>>;
 
 export type RetentionSweeperInput = Readonly<{
   targets: readonly RetentionTarget[];
-  retentionMs: number;
   sweepIntervalMs?: number;
   batchSize?: number;
   maxBatchesPerTarget?: number;
@@ -28,7 +28,7 @@ export class RetentionSweeper {
   private activeRun: Promise<RetentionSweepResult | undefined> | undefined;
 
   constructor(private readonly input: RetentionSweeperInput) {
-    if (!(input.retentionMs > 0)) {
+    if (input.targets.some(({ retentionMs }) => !(retentionMs > 0))) {
       throw new RangeError("Retention must be greater than zero");
     }
 
@@ -39,11 +39,11 @@ export class RetentionSweeper {
   }
 
   async runOnce(): Promise<RetentionSweepResult> {
-    const cutoff = new Date(this.clock().getTime() - this.input.retentionMs);
+    const now = this.clock().getTime();
     const result: Record<string, number> = {};
 
     for (const target of this.input.targets) {
-      result[target.name] = await this.sweepTarget(target, cutoff);
+      result[target.name] = await this.sweepTarget(target, new Date(now - target.retentionMs));
     }
 
     this.input.onSweep?.(result);

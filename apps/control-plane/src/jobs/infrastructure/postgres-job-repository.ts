@@ -1,7 +1,7 @@
 import type { PoolClient } from "pg";
 import type { Database, DatabaseSession } from "../../shared/database/types.js";
-import type { Job, JobOptions, JsonValue } from "../domain/job.js";
-import { SLOT_HOLDING_JOB_STATUSES, type JobStatus } from "../domain/job-status.js";
+import { priorityOf, type Job, type JobOptions, type JsonValue } from "../domain/job.js";
+import { SLOT_HOLDING_JOB_STATUSES, TERMINAL_JOB_STATUSES, type JobStatus } from "../domain/job-status.js";
 import type {
   CreateIdempotentlyResult,
   IdempotencyRecord,
@@ -14,6 +14,8 @@ import {
   IDEMPOTENCY_KEYS_TABLE,
 } from "./idempotency-migration.js";
 import { JOBS_TABLE } from "./jobs-migration.js";
+import { JOB_EVENTS_TABLE } from "./job-events-migration.js";
+import { EXECUTIONS_TABLE } from "../../executions/infrastructure/executions-migration.js";
 import { QUEUES_TABLE } from "../../queues/infrastructure/queues-migration.js";
 
 type JobRow = Readonly<{
@@ -43,6 +45,9 @@ const QUEUE_HAS_CAPACITY_CONDITION = `(
         FROM ${JOBS_TABLE} AS slot_holders
         WHERE slot_holders.queue_id = queues.id AND slot_holders.status IN (${SLOT_HOLDING_STATUS_LIST})
       ) < queues.concurrency`;
+
+const finishedAtAssignment = (statusParameter: string, terminalStatusesParameter: string): string =>
+  `finished_at = CASE WHEN ${statusParameter} = ANY(${terminalStatusesParameter}::text[]) THEN COALESCE(finished_at, CURRENT_TIMESTAMP) ELSE NULL END`;
 
 const toJob = (row: JobRow): Job => ({
   id: row.id,
@@ -94,9 +99,9 @@ export class PostgresJobRepository implements JobRepository {
   async save(job: Job, database: DatabaseSession = this.database): Promise<void> {
     await database.query(
       `UPDATE ${JOBS_TABLE}
-      SET status = $2, next_attempt_at = $3
+      SET status = $2, next_attempt_at = $3, ${finishedAtAssignment("$2", "$4")}
       WHERE id = $1`,
-      [job.id, job.status, job.nextAttemptAt],
+      [job.id, job.status, job.nextAttemptAt, TERMINAL_JOB_STATUSES],
     );
   }
 
@@ -109,10 +114,10 @@ export class PostgresJobRepository implements JobRepository {
   ): Promise<Job | undefined> {
     const { rows } = await database.query<JobRow>(
       `UPDATE ${JOBS_TABLE}
-      SET status = $4, next_attempt_at = NULL
+      SET status = $4, next_attempt_at = NULL, ${finishedAtAssignment("$4", "$5")}
       WHERE project_id = $1 AND id = $2 AND status = ANY($3::text[])
       RETURNING id, project_id, queue_id, type, payload, options, status, scheduled_at, next_attempt_at, created_at`,
-      [projectId, jobId, expectedStatuses, status],
+      [projectId, jobId, expectedStatuses, status, TERMINAL_JOB_STATUSES],
     );
 
     return rows[0] ? toJob(rows[0]) : undefined;
@@ -203,15 +208,16 @@ export class PostgresJobRepository implements JobRepository {
   }
 
   async hasPendingAhead(
-    job: Pick<Job, "id" | "queueId" | "createdAt">,
+    job: Pick<Job, "id" | "queueId" | "createdAt" | "options">,
     database: DatabaseSession,
   ): Promise<boolean> {
     const { rowCount } = await database.query(
       `SELECT 1
       FROM ${JOBS_TABLE}
-      WHERE queue_id = $1 AND status = 'pending' AND (created_at, id) < ($2::timestamptz, $3)
+      WHERE queue_id = $1 AND status = 'pending'
+        AND (priority > $4 OR (priority = $4 AND (created_at, id) < ($2::timestamptz, $3)))
       LIMIT 1`,
-      [job.queueId, job.createdAt, job.id],
+      [job.queueId, job.createdAt, job.id, priorityOf(job)],
     );
 
     return (rowCount ?? 0) > 0;
@@ -225,7 +231,7 @@ export class PostgresJobRepository implements JobRepository {
         SELECT jobs.project_id, jobs.queue_id, jobs.created_at, jobs.id
         FROM ${JOBS_TABLE} AS jobs
         WHERE jobs.queue_id = queues.id AND jobs.status = 'pending'
-        ORDER BY jobs.created_at, jobs.id
+        ORDER BY jobs.priority DESC, jobs.created_at, jobs.id
         LIMIT 1
       ) AS oldest_pending
       WHERE queues.status = 'ACTIVE' AND ${QUEUE_HAS_CAPACITY_CONDITION}
@@ -244,7 +250,7 @@ export class PostgresJobRepository implements JobRepository {
         jobs.scheduled_at, jobs.next_attempt_at, jobs.created_at
       FROM ${JOBS_TABLE} AS jobs
       WHERE jobs.queue_id = $1 AND jobs.status = 'pending'
-      ORDER BY jobs.created_at, jobs.id
+      ORDER BY jobs.priority DESC, jobs.created_at, jobs.id
       FOR UPDATE SKIP LOCKED
       LIMIT 1`,
       [queueId],
@@ -284,6 +290,29 @@ export class PostgresJobRepository implements JobRepository {
     );
 
     return rows[0] ? toJob(rows[0]) : undefined;
+  }
+
+  async deleteFinishedBefore(cutoff: Date, limit: number): Promise<number> {
+    const { rowCount } = await this.database.query(
+      `WITH expired AS (
+        SELECT id
+        FROM ${JOBS_TABLE}
+        WHERE finished_at < $1
+        ORDER BY finished_at
+        LIMIT $2
+        FOR UPDATE SKIP LOCKED
+      ), removed_events AS (
+        DELETE FROM ${JOB_EVENTS_TABLE} WHERE job_id IN (SELECT id FROM expired)
+      ), removed_idempotency_keys AS (
+        DELETE FROM ${IDEMPOTENCY_KEYS_TABLE} WHERE job_id IN (SELECT id FROM expired)
+      ), removed_executions AS (
+        DELETE FROM ${EXECUTIONS_TABLE} WHERE job_id IN (SELECT id FROM expired)
+      )
+      DELETE FROM ${JOBS_TABLE} WHERE id IN (SELECT id FROM expired)`,
+      [cutoff.toISOString(), limit],
+    );
+
+    return rowCount ?? 0;
   }
 
   private async findIdempotentJob(

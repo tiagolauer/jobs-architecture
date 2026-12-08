@@ -17,7 +17,14 @@ export interface JsonObject {
 export type JobOptions = Readonly<{
   maxAttempts?: number;
   timeoutMs?: number;
+  priority?: number;
 }>;
+
+export const DEFAULT_JOB_PRIORITY = 0;
+export const MIN_JOB_PRIORITY = -100;
+export const MAX_JOB_PRIORITY = 100;
+
+export const priorityOf = (job: Readonly<{ options: JobOptions }>): number => job.options.priority ?? DEFAULT_JOB_PRIORITY;
 
 export type Job = Readonly<{
   id: string;

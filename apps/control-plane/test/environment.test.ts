@@ -16,6 +16,7 @@ describe("loadEnvironment", () => {
         rabbitMqUrl: required.RABBITMQ_URL,
         port: 3000,
         retentionDays: 7,
+        jobRetentionDays: 0,
         dispatchRedeliverySeconds: 60,
         shutdownTimeoutMs: 30_000,
         adminToken: required.ADMIN_TOKEN,

@@ -46,7 +46,7 @@ export interface JobRepository {
   findByJobId(jobId: string, database?: DatabaseSession): Promise<Job | undefined>;
   list(filter: JobListFilter): Promise<readonly Job[]>;
   countSlotHoldingByQueue(queueId: string, database: DatabaseSession): Promise<number>;
-  hasPendingAhead(job: Pick<Job, "id" | "queueId" | "createdAt">, database: DatabaseSession): Promise<boolean>;
+  hasPendingAhead(job: Pick<Job, "id" | "queueId" | "createdAt" | "options">, database: DatabaseSession): Promise<boolean>;
   findPendingQueueCandidate(database: DatabaseSession): Promise<PendingQueueCandidate | undefined>;
   claimPendingForActiveQueue(queueId: string, database: DatabaseSession): Promise<Job | undefined>;
   claimDueRetry(now: string, database: DatabaseSession): Promise<Job | undefined>;

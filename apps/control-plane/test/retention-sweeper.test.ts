@@ -15,32 +15,30 @@ describe("RetentionSweeper", () => {
     const inbox = vi.fn(async () => 0);
     const onSweep = vi.fn();
     const sweeper = new RetentionSweeper({
-      retentionMs: 7 * ONE_DAY_MS,
       batchSize: 3,
       clock: () => NOW,
       onSweep,
       targets: [
-        { name: "outbox", deleteExpired: outbox },
-        { name: "inbox", deleteExpired: inbox },
+        { name: "outbox", retentionMs: 7 * ONE_DAY_MS, deleteExpired: outbox },
+        { name: "inbox", retentionMs: ONE_DAY_MS, deleteExpired: inbox },
       ],
     });
 
     await expect(sweeper.runOnce()).resolves.toEqual({ outbox: 7, inbox: 0 });
 
-    const cutoff = new Date("2026-12-01T12:00:00.000Z");
     expect(outbox).toHaveBeenCalledTimes(3);
-    expect(outbox).toHaveBeenCalledWith(cutoff, 3);
+    expect(outbox).toHaveBeenCalledWith(new Date("2026-12-01T12:00:00.000Z"), 3);
     expect(inbox).toHaveBeenCalledTimes(1);
+    expect(inbox).toHaveBeenCalledWith(new Date("2026-12-07T12:00:00.000Z"), 3);
     expect(onSweep).toHaveBeenCalledWith({ outbox: 7, inbox: 0 });
   });
 
   it("stops after the batch budget so one sweep cannot monopolize the database", async () => {
     const deleteExpired = vi.fn(async () => 2);
     const sweeper = new RetentionSweeper({
-      retentionMs: ONE_DAY_MS,
       batchSize: 2,
       maxBatchesPerTarget: 4,
-      targets: [{ name: "outbox", deleteExpired }],
+      targets: [{ name: "outbox", retentionMs: ONE_DAY_MS, deleteExpired }],
     });
 
     await expect(sweeper.runOnce()).resolves.toEqual({ outbox: 8 });
@@ -51,9 +49,8 @@ describe("RetentionSweeper", () => {
     vi.useFakeTimers();
     const deleteExpired = vi.fn(async () => 0);
     const sweeper = new RetentionSweeper({
-      retentionMs: ONE_DAY_MS,
       sweepIntervalMs: 1_000,
-      targets: [{ name: "outbox", deleteExpired }],
+      targets: [{ name: "outbox", retentionMs: ONE_DAY_MS, deleteExpired }],
     });
 
     sweeper.start();
@@ -70,6 +67,8 @@ describe("RetentionSweeper", () => {
   });
 
   it("rejects a non-positive retention window", () => {
-    expect(() => new RetentionSweeper({ retentionMs: 0, targets: [] })).toThrow(RangeError);
+    const target = { name: "outbox", retentionMs: 0, deleteExpired: async () => 0 };
+
+    expect(() => new RetentionSweeper({ targets: [target] })).toThrow(RangeError);
   });
 });

@@ -1,25 +1,17 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { controlPlaneMigrations } from "../src/migrations.js";
 import { createTestPostgres, isDockerAvailable } from "@jobs-architecture/testing";
 import { createExecution } from "../src/executions/domain/execution.js";
 import { ExecutionStatus } from "../src/executions/domain/execution-status.js";
-import { executionsMigration } from "../src/executions/infrastructure/executions-migration.js";
-import { executionStartedAtMigration } from "../src/executions/infrastructure/execution-started-at-migration.js";
-import { executionCompletionMigration } from "../src/executions/infrastructure/execution-completion-migration.js";
-import { executionFailureMigration } from "../src/executions/infrastructure/execution-failure-migration.js";
-import { executionReliabilityMigration } from "../src/executions/infrastructure/execution-reliability-migration.js";
 import { PostgresExecutionRepository } from "../src/executions/infrastructure/postgres-execution-repository.js";
 import { createJob } from "../src/jobs/domain/job.js";
-import { jobsMigration } from "../src/jobs/infrastructure/jobs-migration.js";
 import { createProject } from "../src/projects/domain/project.js";
 import { PostgresProjectRepository } from "../src/projects/infrastructure/postgres-project-repository.js";
-import { projectsMigration } from "../src/projects/infrastructure/projects-migration.js";
 import { createQueue } from "../src/queues/domain/queue.js";
 import { PostgresQueueRepository } from "../src/queues/infrastructure/postgres-queue-repository.js";
-import { queuesMigration } from "../src/queues/infrastructure/queues-migration.js";
 import { createDatabase } from "../src/shared/database/factory.js";
 import { migrate } from "../src/shared/database/migrate.js";
 import type { Database } from "../src/shared/database/types.js";
-import { scheduledJobsDueIndexMigration } from "../src/scheduling/infrastructure/scheduled-jobs-due-index-migration.js";
 
 const TEST_TIMEOUT = 120_000;
 
@@ -35,7 +27,7 @@ describeDocker("PostgresExecutionRepository", () => {
   beforeAll(async () => {
     postgres = await createTestPostgres();
     database = createDatabase({ connectionString: postgres.connectionString });
-    await migrate(database, [projectsMigration, queuesMigration, jobsMigration, scheduledJobsDueIndexMigration, executionsMigration, executionStartedAtMigration, executionCompletionMigration, executionFailureMigration, executionReliabilityMigration]);
+    await migrate(database, controlPlaneMigrations);
     projectRepository = new PostgresProjectRepository(database);
     queueRepository = new PostgresQueueRepository(database);
     executionRepository = new PostgresExecutionRepository(database);

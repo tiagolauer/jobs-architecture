@@ -1,42 +1,30 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { controlPlaneMigrations } from "../../src/migrations.js";
 import { createTestPostgres, isDockerAvailable } from "@jobs-architecture/testing";
 import { buildApp } from "../../src/app.js";
 import { createExecutionCoordinator } from "../../src/executions/application/execution-coordinator.js";
-import { executionsMigration, EXECUTIONS_TABLE } from "../../src/executions/infrastructure/executions-migration.js";
-import { executionStartedAtMigration } from "../../src/executions/infrastructure/execution-started-at-migration.js";
-import { executionCompletionMigration } from "../../src/executions/infrastructure/execution-completion-migration.js";
-import { executionFailureMigration } from "../../src/executions/infrastructure/execution-failure-migration.js";
-import { executionReliabilityMigration } from "../../src/executions/infrastructure/execution-reliability-migration.js";
+import { EXECUTIONS_TABLE } from "../../src/executions/infrastructure/executions-migration.js";
 import { PostgresExecutionRepository } from "../../src/executions/infrastructure/postgres-execution-repository.js";
 import { createJob } from "../../src/jobs/domain/job.js";
 import type { JobRepository } from "../../src/jobs/application/job-repository.js";
 import { JobStatus } from "../../src/jobs/domain/job-status.js";
-import { jobCancellationMigration } from "../../src/jobs/infrastructure/job-cancellation-migration.js";
-import { jobCancellationValidationMigration } from "../../src/jobs/infrastructure/job-cancellation-validation-migration.js";
-import { JOB_EVENTS_TABLE, jobEventsMigration } from "../../src/jobs/infrastructure/job-events-migration.js";
-import { jobsMigration } from "../../src/jobs/infrastructure/jobs-migration.js";
-import { jobRetryLifecycleMigration } from "../../src/jobs/infrastructure/job-retry-lifecycle-migration.js";
+import { JOB_EVENTS_TABLE } from "../../src/jobs/infrastructure/job-events-migration.js";
 import { PostgresJobEventRepository } from "../../src/jobs/infrastructure/postgres-job-event-repository.js";
 import { PostgresJobRepository } from "../../src/jobs/infrastructure/postgres-job-repository.js";
 import { createProjectLookup } from "../../src/projects/application/project-lookup.js";
 import { createProject } from "../../src/projects/domain/project.js";
 import { PostgresProjectRepository } from "../../src/projects/infrastructure/postgres-project-repository.js";
-import { projectsMigration } from "../../src/projects/infrastructure/projects-migration.js";
 import { pauseQueue } from "../../src/queues/application/pause-queue.js";
 import type { QueueRepository } from "../../src/queues/application/queue-repository.js";
 import { resumeQueue } from "../../src/queues/application/resume-queue.js";
 import { createQueue } from "../../src/queues/domain/queue.js";
 import { QueueStatus } from "../../src/queues/domain/queue-status.js";
 import { PostgresQueueRepository } from "../../src/queues/infrastructure/postgres-queue-repository.js";
-import { queuesMigration } from "../../src/queues/infrastructure/queues-migration.js";
 import { SchedulerCoordinator } from "../../src/scheduling/application/scheduler-coordinator.js";
-import { pendingJobsActiveIndexMigration } from "../../src/scheduling/infrastructure/pending-jobs-active-index-migration.js";
-import { pendingJobsQueueClaimIndexMigration } from "../../src/scheduling/infrastructure/pending-jobs-queue-claim-index-migration.js";
-import { scheduledJobsDueIndexMigration } from "../../src/scheduling/infrastructure/scheduled-jobs-due-index-migration.js";
 import { createDatabase } from "../../src/shared/database/factory.js";
 import { migrate } from "../../src/shared/database/migrate.js";
 import type { Database } from "../../src/shared/database/types.js";
-import { EVENTS_OUTBOX_TABLE, eventsOutboxMigration } from "../../src/shared/outbox/infrastructure/events-outbox-migration.js";
+import { EVENTS_OUTBOX_TABLE } from "../../src/shared/outbox/infrastructure/events-outbox-migration.js";
 import { PostgresOutboxRepository } from "../../src/shared/outbox/infrastructure/postgres-outbox-repository.js";
 import { PostgresOutboxService } from "../../src/shared/outbox/infrastructure/postgres-outbox-service.js";
 
@@ -66,24 +54,7 @@ describeDocker("queue resume", () => {
   beforeAll(async () => {
     postgres = await createTestPostgres();
     database = createDatabase({ connectionString: postgres.connectionString });
-    await migrate(database, [
-      projectsMigration,
-      queuesMigration,
-      jobsMigration,
-      scheduledJobsDueIndexMigration,
-      pendingJobsActiveIndexMigration,
-      pendingJobsQueueClaimIndexMigration,
-      jobRetryLifecycleMigration,
-      jobCancellationMigration,
-      jobCancellationValidationMigration,
-      executionsMigration,
-      executionStartedAtMigration,
-      executionCompletionMigration,
-      executionFailureMigration,
-      executionReliabilityMigration,
-      eventsOutboxMigration,
-      jobEventsMigration,
-    ]);
+    await migrate(database, controlPlaneMigrations);
     projectRepository = new PostgresProjectRepository(database);
     queueRepository = new PostgresQueueRepository(database);
     jobRepository = new PostgresJobRepository(database);

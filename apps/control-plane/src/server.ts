@@ -9,7 +9,7 @@ import { createProjectApiKeyLookup } from "./projects/application/find-project-b
 import { PostgresProjectApiKeyRepository } from "./projects/infrastructure/postgres-project-api-key-repository.js";
 import { deleteProcessedInboxMessagesBefore } from "./shared/inbox/inbox-retention.js";
 import { installGracefulShutdown } from "./shared/lifecycle/graceful-shutdown.js";
-import { RetentionSweeper } from "./shared/retention/application/retention-sweeper.js";
+import { RetentionSweeper, type RetentionTarget } from "./shared/retention/application/retention-sweeper.js";
 import { PostgresProjectRepository } from "./projects/infrastructure/postgres-project-repository.js";
 import { PostgresQueueRepository } from "./queues/infrastructure/postgres-queue-repository.js";
 import { PostgresJobRepository } from "./jobs/infrastructure/postgres-job-repository.js";
@@ -116,23 +116,42 @@ const dispatchRedelivery = dispatchRedeliveryIntervalMs > 0
     redeliveryIntervalMs: dispatchRedeliveryIntervalMs,
   })
   : undefined;
-const retentionSweeper = environment.retentionDays > 0
-  ? new RetentionSweeper({
-    retentionMs: environment.retentionDays * MILLISECONDS_PER_DAY,
-    targets: [
-      { name: "outbox", deleteExpired: (cutoff, limit) => outboxRepository.deletePublishedBefore(cutoff, limit) },
-      { name: "inbox", deleteExpired: (cutoff, limit) => deleteProcessedInboxMessagesBefore(database, cutoff, limit) },
-      {
-        name: "job_events",
-        deleteExpired: (cutoff, limit) => jobEventRepository.deleteForFinishedJobsBefore(cutoff, limit),
-      },
-      {
-        name: "dead_letters",
-        deleteExpired: (cutoff, limit) => deadLetterRepository.deleteReceivedBefore(cutoff, limit),
-      },
-    ],
-  })
-  : undefined;
+const operationalRetentionMs = environment.retentionDays * MILLISECONDS_PER_DAY;
+const operationalRetentionTargets: readonly RetentionTarget[] = environment.retentionDays > 0
+  ? [
+    {
+      name: "outbox",
+      retentionMs: operationalRetentionMs,
+      deleteExpired: (cutoff, limit) => outboxRepository.deletePublishedBefore(cutoff, limit),
+    },
+    {
+      name: "inbox",
+      retentionMs: operationalRetentionMs,
+      deleteExpired: (cutoff, limit) => deleteProcessedInboxMessagesBefore(database, cutoff, limit),
+    },
+    {
+      name: "job_events",
+      retentionMs: operationalRetentionMs,
+      deleteExpired: (cutoff, limit) => jobEventRepository.deleteForFinishedJobsBefore(cutoff, limit),
+    },
+    {
+      name: "dead_letters",
+      retentionMs: operationalRetentionMs,
+      deleteExpired: (cutoff, limit) => deadLetterRepository.deleteReceivedBefore(cutoff, limit),
+    },
+  ]
+  : [];
+const jobRetentionTargets: readonly RetentionTarget[] = environment.jobRetentionDays > 0
+  ? [
+    {
+      name: "jobs",
+      retentionMs: environment.jobRetentionDays * MILLISECONDS_PER_DAY,
+      deleteExpired: (cutoff, limit) => jobRepository.deleteFinishedBefore(cutoff, limit),
+    },
+  ]
+  : [];
+const retentionTargets = [...operationalRetentionTargets, ...jobRetentionTargets];
+const retentionSweeper = retentionTargets.length > 0 ? new RetentionSweeper({ targets: retentionTargets }) : undefined;
 const unsubscribeWorkerRegistrations = await messageBus.subscribe({
   queueName: "control-plane.worker-registrations",
   routingKey: "project.*.worker.registered",

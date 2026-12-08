@@ -31,6 +31,7 @@ export const hashJobRequest = ({ type, queue, payload, options, scheduledAt }: J
   const normalizedOptions = {
     ...(options?.maxAttempts === undefined ? {} : { maxAttempts: options.maxAttempts }),
     ...(options?.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+    ...(options?.priority === undefined ? {} : { priority: options.priority }),
   };
   const scheduledAtUtc = scheduledAt?.toISOString();
 
