@@ -9,6 +9,7 @@
     "test": "pnpm --filter @jobs-architecture/protocol test && pnpm --filter @jobs-architecture/control-plane test && pnpm --filter @jobs-architecture/cli test && pnpm --filter @jobs-architecture/worker test",
     "test:e2e": "pnpm build && pnpm --filter @jobs-architecture/control-plane exec vitest run --pool=threads --poolOptions.threads.singleThread --root ../.. tests/e2e",
     "test:failures": "pnpm --filter @jobs-architecture/control-plane exec vitest run --pool=threads --poolOptions.threads.singleThread --root ../.. tests/failures",
+    "test:load": "pnpm --filter @jobs-architecture/control-plane exec vitest run --pool=threads --poolOptions.threads.singleThread --root ../.. tests/load",
     "typecheck": "pnpm --filter @jobs-architecture/protocol typecheck && pnpm --filter @jobs-architecture/control-plane typecheck && pnpm --filter @jobs-architecture/cli typecheck && pnpm --filter @jobs-architecture/worker typecheck"
   }
 }

@@ -1,18 +1,51 @@
 import { execFileSync } from "node:child_process";
-import { PostgreSqlContainer } from "@testcontainers/postgresql";
+import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 
 export * from "./rabbitmq.js";
 
 export type TestPostgres = Readonly<{
   connectionString: string;
+  interruptConnections: () => Promise<void>;
+  restoreConnections: () => Promise<void>;
   stop: () => Promise<void>;
 }>;
 
+const MAINTENANCE_DATABASE = "postgres";
+
+const runAsAdministrator = async (container: StartedPostgreSqlContainer, statement: string): Promise<void> => {
+  const result = await container.exec([
+    "psql",
+    "-v",
+    "ON_ERROR_STOP=1",
+    "-U",
+    container.getUsername(),
+    "-d",
+    MAINTENANCE_DATABASE,
+    "-c",
+    statement,
+  ]);
+
+  if (result.exitCode !== 0) {
+    throw new Error(result.output);
+  }
+};
+
 export const createTestPostgres = async (): Promise<TestPostgres> => {
   const container = await new PostgreSqlContainer("postgres:17-alpine").start();
+  const databaseName = container.getDatabase();
 
   return {
     connectionString: container.getConnectionUri(),
+    interruptConnections: async () => {
+      await runAsAdministrator(container, `ALTER DATABASE "${databaseName}" ALLOW_CONNECTIONS false`);
+      await runAsAdministrator(
+        container,
+        `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${databaseName}'`,
+      );
+    },
+    restoreConnections: async () => {
+      await runAsAdministrator(container, `ALTER DATABASE "${databaseName}" ALLOW_CONNECTIONS true`);
+    },
     stop: async () => {
       await container.stop();
     },

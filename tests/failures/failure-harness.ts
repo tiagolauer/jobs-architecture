@@ -38,6 +38,7 @@ import { classifyConsumerError } from "../../apps/control-plane/src/consumer-err
 import { handleExecutionSucceeded } from "../../apps/control-plane/src/executions/application/handle-execution-succeeded.js";
 import { LeaseReaper } from "../../apps/control-plane/src/executions/application/lease-reaper.js";
 import { RetryCoordinator } from "../../apps/control-plane/src/executions/application/retry-coordinator.js";
+import { SchedulerCoordinator } from "../../apps/control-plane/src/scheduling/application/scheduler-coordinator.js";
 import type { Execution } from "../../apps/control-plane/src/executions/domain/execution.js";
 import { PostgresExecutionRepository } from "../../apps/control-plane/src/executions/infrastructure/postgres-execution-repository.js";
 import type { Job } from "../../apps/control-plane/src/jobs/domain/job.js";
@@ -75,6 +76,7 @@ export type ControlPlaneOptions = Readonly<{
   startOutboxPublisher?: boolean;
   startRetryCoordinator?: boolean;
   startLeaseReaper?: boolean;
+  startSchedulerCoordinator?: boolean;
   leaseDurationMs?: number;
 }>;
 
@@ -300,6 +302,15 @@ const startControlPlane = async (
     outboxService,
     pollIntervalMs: SERVICE_POLL_INTERVAL_MS,
   });
+  const schedulerCoordinator = new SchedulerCoordinator({
+    jobRepository,
+    queueLookup,
+    executionRepository,
+    jobEventRepository,
+    outboxRepository,
+    outboxService,
+    pollIntervalMs: SERVICE_POLL_INTERVAL_MS,
+  });
   const app = buildApp({
     projectRepository,
     queueRepository,
@@ -325,6 +336,9 @@ const startControlPlane = async (
   if (options.startLeaseReaper) {
     leaseReaper.start();
   }
+  if (options.startSchedulerCoordinator) {
+    schedulerCoordinator.start();
+  }
 
   let stopped = false;
   return {
@@ -342,6 +356,7 @@ const startControlPlane = async (
         return;
       }
       stopped = true;
+      await schedulerCoordinator.stop();
       await leaseReaper.stop();
       await retryCoordinator.stop();
       await outboxPublisher.stop();

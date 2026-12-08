@@ -47,5 +47,8 @@ jobs:
       - name: Failure recovery tests
         run: pnpm test:failures
 
+      - name: Load measurement
+        run: pnpm test:load
+
       - name: Control plane image
         run: docker build -f infra/docker/control-plane.Dockerfile -t jobs-architecture/control-plane:ci .
