@@ -26,6 +26,10 @@ export type CreateQueueInput = Readonly<{
   enabled: boolean;
 }>;
 
+export type QueueSettings = Pick<Queue, "concurrency" | "maxAttempts" | "timeoutMs" | "retryPolicy">;
+
+export type QueueSettingsPatch = Partial<QueueSettings>;
+
 export const hasQueueCapacity = (queue: Pick<Queue, "concurrency">, slotHoldingJobs: number): boolean =>
   slotHoldingJobs < queue.concurrency;
 

@@ -8,7 +8,9 @@ import { getQueue } from "../application/get-queue.js";
 import { listQueues } from "../application/list-queues.js";
 import { pauseQueue } from "../application/pause-queue.js";
 import { resumeQueue } from "../application/resume-queue.js";
+import { updateQueue } from "../application/update-queue.js";
 import type { QueueRepository } from "../application/queue-repository.js";
+import type { QueueSettingsPatch } from "../domain/queue.js";
 import type { RetryStrategy } from "../domain/retry-policy.js";
 
 type QueueParams = Readonly<{
@@ -52,6 +54,18 @@ const queueBodySchema = {
       },
     },
     enabled: { type: "boolean" },
+  },
+};
+
+const queueSettingsBodySchema = {
+  type: "object",
+  additionalProperties: false,
+  minProperties: 1,
+  properties: {
+    concurrency: queueBodySchema.properties.concurrency,
+    maxAttempts: queueBodySchema.properties.maxAttempts,
+    timeoutMs: queueBodySchema.properties.timeoutMs,
+    retryPolicy: queueBodySchema.properties.retryPolicy,
   },
 };
 
@@ -117,6 +131,34 @@ export const registerQueueRoutes = (
 
     return result.queue;
   });
+
+  app.patch<{ Params: QueueParams; Body: QueueSettingsPatch }>(
+    "/api/v1/projects/:projectId/queues/:queueId",
+    { schema: { body: queueSettingsBodySchema } },
+    async (request, reply) => {
+      if (!isResourceId(request.params.projectId, "prj")) {
+        return sendError(request, reply, 404, "PROJECT_NOT_FOUND");
+      }
+
+      if (!request.params.queueId || !isResourceId(request.params.queueId, "que")) {
+        return sendError(request, reply, 404, "QUEUE_NOT_FOUND");
+      }
+
+      const result = await updateQueue({
+        projectLookup,
+        queueRepository,
+        projectId: request.params.projectId,
+        queueId: request.params.queueId,
+        settings: request.body,
+      });
+
+      if (!result.ok) {
+        return sendError(request, reply, 404, result.error);
+      }
+
+      return result.queue;
+    },
+  );
 
   app.post<{ Params: QueueParams }>(
     "/api/v1/projects/:projectId/queues/:queueId/pause",

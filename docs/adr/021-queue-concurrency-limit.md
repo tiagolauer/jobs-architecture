@@ -40,7 +40,7 @@ Rejected because the queue row lock in PostgreSQL already serializes dispatch pe
 - Each dispatch adds a count over `(queue_id, status)`, served by the existing composite index.
 - A freed slot is filled on the next scheduler or retry cycle, up to one second later. Direct dispatch on submission keeps zero latency while the queue has room and no backlog.
 - A slot is held from dispatch, not from start. A lost request is delivered again ([ADR 027](027-dispatch-redelivery.md)), but while no worker serves the queue its slots stay taken until an operator cancels the Jobs ([ADR 018](018-cooperative-cancellation.md)).
-- Changing `concurrency` requires a direct database update; there is no API for it yet.
+- `concurrency` can be changed through `PATCH /api/v1/projects/:projectId/queues/:queueId`. Raising it lets the next dispatch pass use the new slots. Lowering it does not stop work already dispatched: the queue simply dispatches nothing until it is back under the limit.
 
 ## Related
 

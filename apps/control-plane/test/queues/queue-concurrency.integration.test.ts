@@ -200,6 +200,29 @@ describeDocker("queue concurrency limit", () => {
     await expect(statusOf(third)).resolves.toBe(JobStatus.QUEUED);
   }, TEST_TIMEOUT);
 
+  it("applies a changed concurrency on the next dispatch without touching running work", async () => {
+    const queue = await createScenarioQueue(1);
+    const first = await createStoredJob(queue);
+    const second = await createStoredJob(queue);
+    const third = await createStoredJob(queue);
+    await expect(drainScheduler()).resolves.toBe(1);
+
+    await expect(queueRepository.updateSettings(queue.id, queue.projectId, { concurrency: 2, timeoutMs: 5_000 }))
+      .resolves.toMatchObject({ concurrency: 2, timeoutMs: 5_000, maxAttempts: 3, name: "default" });
+    await expect(drainScheduler()).resolves.toBe(1);
+    await expect(queueRepository.updateSettings(queue.id, queue.projectId, { concurrency: 1 }))
+      .resolves.toMatchObject({ concurrency: 1, timeoutMs: 5_000 });
+    await expect(drainScheduler()).resolves.toBe(0);
+
+    await expect(Promise.all([statusOf(first), statusOf(second), statusOf(third)])).resolves.toEqual([
+      JobStatus.QUEUED,
+      JobStatus.QUEUED,
+      JobStatus.PENDING,
+    ]);
+    await expect(queueRepository.updateSettings(queue.id, "prj_550e8400-e29b-41d4-a716-446655440000", { concurrency: 9 }))
+      .resolves.toBeUndefined();
+  }, TEST_TIMEOUT);
+
   it("defers a new submission behind the pending backlog when a slot is free", async () => {
     const queue = await createScenarioQueue(2);
     const older = await createStoredJob(queue);
@@ -311,6 +334,17 @@ describeDocker("queue concurrency limit", () => {
       now: () => NOW,
     });
 
+    const { rows: rejections } = await database!.query<{ metadata: unknown }>(
+      "SELECT metadata FROM job_events WHERE job_id = $1 AND type = 'EXECUTION_START_REJECTED'",
+      [job.id],
+    );
+    expect(rejections).toEqual([{
+      metadata: {
+        workerId: "wrk_550e8400-e29b-41d4-a716-446655440000",
+        attempt: 1,
+        executionStatus: ExecutionStatus.CANCELLED,
+      },
+    }]);
     expect(published).toEqual([{
       routingKey: `project.${queue.projectId}.worker.wrk_550e8400-e29b-41d4-a716-446655440000.execution.start.decided`,
       message: expect.objectContaining({

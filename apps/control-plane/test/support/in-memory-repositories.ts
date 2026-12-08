@@ -11,7 +11,7 @@ import type {
 } from "../../src/projects/application/project-repository.js";
 import type { Project } from "../../src/projects/domain/project.js";
 import type { CreateQueueRepositoryResult, QueueRepository } from "../../src/queues/application/queue-repository.js";
-import type { Queue } from "../../src/queues/domain/queue.js";
+import type { Queue, QueueSettingsPatch } from "../../src/queues/domain/queue.js";
 import type { WorkerListFilter, WorkerRepository } from "../../src/workers/application/worker-repository.js";
 import type { Worker } from "../../src/workers/domain/worker.js";
 
@@ -87,6 +87,19 @@ export class InMemoryQueueRepository implements QueueRepository {
 
   async findByNameAndProjectId(name: string, projectId: string): Promise<Queue | undefined> {
     return [...this.queues.values()].find((queue) => queue.name === name && queue.projectId === projectId);
+  }
+
+  async updateSettings(queueId: string, projectId: string, settings: QueueSettingsPatch): Promise<Queue | undefined> {
+    const queue = await this.findByIdAndProjectId(queueId, projectId);
+
+    if (!queue) {
+      return undefined;
+    }
+
+    const updated = { ...queue, ...settings };
+    this.queues.set(queue.id, updated);
+
+    return updated;
   }
 
   async setStatus(): Promise<Queue | undefined> {

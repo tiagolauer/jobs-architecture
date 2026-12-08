@@ -1,4 +1,4 @@
-import type { Queue } from "../domain/queue.js";
+import type { Queue, QueueSettingsPatch } from "../domain/queue.js";
 import type { DatabaseSession } from "../../shared/database/types.js";
 import type { QueueStatus } from "../domain/queue-status.js";
 
@@ -26,5 +26,6 @@ export interface QueueRepository {
     options?: QueueReadOptions,
   ): Promise<Queue | undefined>;
   setStatus(queueId: string, projectId: string, status: QueueStatus): Promise<Queue | undefined>;
+  updateSettings(queueId: string, projectId: string, settings: QueueSettingsPatch): Promise<Queue | undefined>;
   listByProject(projectId: string): Promise<readonly Queue[]>;
 }

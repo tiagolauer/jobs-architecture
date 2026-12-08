@@ -134,6 +134,7 @@ All `/api` routes require `Authorization: Bearer <token>`. The admin token can c
 | `DELETE /api/v1/projects/:projectId/api-keys/:keyId` | Revoke one key. |
 | `POST`, `GET /api/v1/projects/:projectId/queues` | Create or list queues. |
 | `GET /api/v1/projects/:projectId/queues/:queueId` | Get a queue. |
+| `PATCH /api/v1/projects/:projectId/queues/:queueId` | Change `concurrency`, `maxAttempts`, `timeoutMs` or `retryPolicy`. Takes effect on the next dispatch or retry decision; attempts already dispatched keep what they were sent with. |
 | `POST /api/v1/projects/:projectId/queues/:queueId/pause`, `/resume` | Stop or restart dispatch for a queue. |
 | `POST /api/v1/projects/:projectId/jobs` | Submit a job. Accepts `scheduledAt`, `options.maxAttempts`, `options.timeoutMs` and an `Idempotency-Key` header. |
 | `GET /api/v1/projects/:projectId/jobs` | List jobs, newest first. Filters: `status`, `queue`. Pagination: `limit` (1 to 200, default 50) and `cursor`. |
@@ -184,7 +185,6 @@ Integration, end-to-end and failure suites start PostgreSQL and RabbitMQ through
 - Workers authenticate only with their RabbitMQ credentials. Isolation between projects on the worker side depends on broker permissions.
 - While no worker serves a queue, its dispatched jobs keep their concurrency slots. Requests are delivered again automatically, but only cancelling the jobs frees the slots.
 - Handlers do not start while the control plane is down: a worker waits for its start to be accepted.
-- Queue settings cannot be changed through the API after creation.
 - Cancellation and timeouts are cooperative: a handler that ignores its `AbortSignal` keeps running.
 
 ## License
