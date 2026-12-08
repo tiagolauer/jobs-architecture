@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createTestPostgres } from "@jobs-architecture/testing";
+import { createTestPostgres, isDockerAvailable } from "@jobs-architecture/testing";
 import type { Database } from "../src/shared/database/types.js";
 import { createDatabase } from "../src/shared/database/factory.js";
 import { migrate } from "../src/shared/database/migrate.js";
@@ -9,7 +9,9 @@ import { projectsMigration } from "../src/projects/infrastructure/projects-migra
 
 const TEST_TIMEOUT = 120_000;
 
-describe("PostgresProjectRepository", () => {
+const describeDocker = isDockerAvailable() ? describe : describe.skip;
+
+describeDocker("PostgresProjectRepository", () => {
   let database: Database | undefined;
   let postgres: Awaited<ReturnType<typeof createTestPostgres>> | undefined;
   let projectRepository: PostgresProjectRepository | undefined;

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createTestPostgres } from "@jobs-architecture/testing";
+import { createTestPostgres, isDockerAvailable } from "@jobs-architecture/testing";
 import { createJob } from "../src/jobs/domain/job.js";
 import { PostgresJobRepository } from "../src/jobs/infrastructure/postgres-job-repository.js";
 import { idempotencyMigration } from "../src/jobs/infrastructure/idempotency-migration.js";
@@ -21,7 +21,9 @@ import type { Database } from "../src/shared/database/types.js";
 
 const TEST_TIMEOUT = 120_000;
 
-describe("PostgresJobRepository", () => {
+const describeDocker = isDockerAvailable() ? describe : describe.skip;
+
+describeDocker("PostgresJobRepository", () => {
   let database: Database | undefined;
   let postgres: Awaited<ReturnType<typeof createTestPostgres>> | undefined;
   let projectRepository: PostgresProjectRepository | undefined;

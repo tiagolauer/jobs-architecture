@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { connect, type ConsumeMessage } from "amqplib";
-import { createTestRabbitMq } from "@jobs-architecture/testing";
+import { createTestRabbitMq, isDockerAvailable } from "@jobs-architecture/testing";
 import {
   DEAD_LETTER_QUEUE,
   DeadLetterHeader,
@@ -37,7 +37,9 @@ const parseTestMessagePayload = (payload: unknown): TestMessagePayload => {
   return { value: payload.value };
 };
 
-describe("RabbitMqMessageBus", () => {
+const describeDocker = isDockerAvailable() ? describe : describe.skip;
+
+describeDocker("RabbitMqMessageBus", () => {
   let rabbitMq: Awaited<ReturnType<typeof createTestRabbitMq>> | undefined;
   let messageBus: MessageBus | undefined;
 

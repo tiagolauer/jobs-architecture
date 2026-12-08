@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createTestPostgres } from "@jobs-architecture/testing";
+import { createTestPostgres, isDockerAvailable } from "@jobs-architecture/testing";
 import { createProject } from "../src/projects/domain/project.js";
 import { PostgresProjectRepository } from "../src/projects/infrastructure/postgres-project-repository.js";
 import { projectsMigration } from "../src/projects/infrastructure/projects-migration.js";
@@ -23,7 +23,9 @@ type WorkerRow = Readonly<{
 
 const TEST_TIMEOUT = 120_000;
 
-describe("PostgresWorkerRepository", () => {
+const describeDocker = isDockerAvailable() ? describe : describe.skip;
+
+describeDocker("PostgresWorkerRepository", () => {
   let database: Database | undefined;
   let postgres: Awaited<ReturnType<typeof createTestPostgres>> | undefined;
   let projectRepository: PostgresProjectRepository | undefined;

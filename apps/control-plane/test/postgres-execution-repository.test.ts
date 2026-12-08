@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createTestPostgres } from "@jobs-architecture/testing";
+import { createTestPostgres, isDockerAvailable } from "@jobs-architecture/testing";
 import { createExecution } from "../src/executions/domain/execution.js";
 import { ExecutionStatus } from "../src/executions/domain/execution-status.js";
 import { executionsMigration } from "../src/executions/infrastructure/executions-migration.js";
@@ -23,7 +23,9 @@ import { scheduledJobsDueIndexMigration } from "../src/scheduling/infrastructure
 
 const TEST_TIMEOUT = 120_000;
 
-describe("PostgresExecutionRepository", () => {
+const describeDocker = isDockerAvailable() ? describe : describe.skip;
+
+describeDocker("PostgresExecutionRepository", () => {
   let database: Database | undefined;
   let postgres: Awaited<ReturnType<typeof createTestPostgres>> | undefined;
   let projectRepository: PostgresProjectRepository | undefined;
