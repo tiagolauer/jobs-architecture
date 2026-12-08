@@ -3,11 +3,13 @@ import {
   createDeadLetterHeaders,
   DEAD_LETTER_EXCHANGE,
   DEAD_LETTER_QUEUE,
+  DeadLetterHeader,
   DeadLetterReason,
   isProtocolValidationError,
   unknownMessageEnvelopeSchema,
 } from "@jobs-architecture/protocol";
 import type { MessageAcknowledgement, MessageEnvelope, PublishOptions } from "@jobs-architecture/protocol";
+import type { DeadLetterDelivery, DeadLetterHandler } from "./dead-letter-delivery.js";
 import type { MessageBus, Subscription } from "./message-bus.js";
 
 export const EXECUTIONS_EXCHANGE = "runner.executions";
@@ -45,6 +47,12 @@ type StoredSubscription = Readonly<{
   ) => Promise<void>;
 }>;
 
+type StoredConsumer = Readonly<{
+  queueName: string;
+  routingKey?: string;
+  deliver: (delivery: ConsumeMessage, activeConnection: RabbitMqConnection) => Promise<void>;
+}>;
+
 type ActiveSubscription = Readonly<{
   connection: RabbitMqConnection;
   consumerTag: string;
@@ -53,8 +61,27 @@ type ActiveSubscription = Readonly<{
 export const executionRoutingKey = (projectId: string, queueName: string): string =>
   `project.${projectId}.queue.${queueName}`;
 
+const readHeader = (delivery: ConsumeMessage, name: string): string | undefined => {
+  const value: unknown = delivery.properties.headers?.[name];
+
+  return typeof value === "string" ? value : undefined;
+};
+
+const toDeadLetterDelivery = (delivery: ConsumeMessage): DeadLetterDelivery => {
+  const messageType: unknown = delivery.properties.type;
+
+  return {
+    routingKey: delivery.fields.routingKey,
+    messageType: typeof messageType === "string" ? messageType : undefined,
+    reason: readHeader(delivery, DeadLetterHeader.REASON),
+    sourceQueue: readHeader(delivery, DeadLetterHeader.SOURCE_QUEUE),
+    deadLetteredAt: readHeader(delivery, DeadLetterHeader.DEAD_LETTERED_AT),
+    content: delivery.content,
+  };
+};
+
 export class RabbitMqMessageBus implements MessageBus {
-  private readonly subscriptions = new Map<number, StoredSubscription>();
+  private readonly subscriptions = new Map<number, StoredConsumer>();
   private readonly activeSubscriptions = new Map<number, ActiveSubscription>();
   private activeConnection: RabbitMqConnection | undefined;
   private connecting: Promise<RabbitMqConnection> | undefined;
@@ -100,8 +127,6 @@ export class RabbitMqMessageBus implements MessageBus {
   }
 
   async subscribe<TPayload>(subscription: Subscription<TPayload>): Promise<() => Promise<void>> {
-    const id = this.nextSubscriptionId;
-    this.nextSubscriptionId += 1;
     const stored: StoredSubscription = {
       queueName: subscription.queueName,
       routingKey: subscription.routingKey,
@@ -112,11 +137,29 @@ export class RabbitMqMessageBus implements MessageBus {
         acknowledgement,
       ),
     };
-    this.subscriptions.set(id, stored);
+
+    return this.register({
+      queueName: stored.queueName,
+      routingKey: stored.routingKey,
+      deliver: (delivery, activeConnection) => this.consume(delivery, stored, activeConnection),
+    });
+  }
+
+  consumeDeadLetters(handler: DeadLetterHandler): Promise<() => Promise<void>> {
+    return this.register({
+      queueName: DEAD_LETTER_QUEUE,
+      deliver: (delivery, activeConnection) => this.consumeDeadLetter(delivery, handler, activeConnection),
+    });
+  }
+
+  private async register(consumer: StoredConsumer): Promise<() => Promise<void>> {
+    const id = this.nextSubscriptionId;
+    this.nextSubscriptionId += 1;
+    this.subscriptions.set(id, consumer);
 
     try {
       const activeConnection = await this.requireConnection();
-      await this.activateSubscription(id, stored, activeConnection);
+      await this.activateSubscription(id, consumer, activeConnection);
     } catch (error) {
       this.subscriptions.delete(id);
       throw error;
@@ -248,7 +291,7 @@ export class RabbitMqMessageBus implements MessageBus {
 
   private async activateSubscription(
     id: number,
-    subscription: StoredSubscription,
+    consumer: StoredConsumer,
     activeConnection: RabbitMqConnection,
   ): Promise<void> {
     if (this.activeSubscriptions.get(id)?.connection === activeConnection) {
@@ -256,10 +299,14 @@ export class RabbitMqMessageBus implements MessageBus {
     }
 
     const { channel } = activeConnection;
-    await channel.assertQueue(subscription.queueName, { durable: true });
-    await channel.bindQueue(subscription.queueName, EXECUTIONS_EXCHANGE, subscription.routingKey);
-    const { consumerTag } = await channel.consume(subscription.queueName, (message) => {
-      void this.consume(message, subscription, activeConnection);
+    await channel.assertQueue(consumer.queueName, { durable: true });
+    if (consumer.routingKey !== undefined) {
+      await channel.bindQueue(consumer.queueName, EXECUTIONS_EXCHANGE, consumer.routingKey);
+    }
+    const { consumerTag } = await channel.consume(consumer.queueName, (delivery) => {
+      if (delivery) {
+        void consumer.deliver(delivery, activeConnection);
+      }
     });
     this.activeSubscriptions.set(id, { connection: activeConnection, consumerTag });
   }
@@ -323,15 +370,32 @@ export class RabbitMqMessageBus implements MessageBus {
     }
   }
 
-  private async consume(
-    delivery: ConsumeMessage | null,
-    subscription: StoredSubscription,
+  private async consumeDeadLetter(
+    delivery: ConsumeMessage,
+    handler: DeadLetterHandler,
     activeConnection: RabbitMqConnection,
   ): Promise<void> {
-    if (!delivery) {
+    try {
+      await handler(toDeadLetterDelivery(delivery));
+    } catch (error) {
+      process.emitWarning(error instanceof Error ? error : new Error(String(error)));
+      await this.waitBeforeRequeue();
+      if (!activeConnection.failure) {
+        activeConnection.channel.nack(delivery, false, true);
+      }
       return;
     }
 
+    if (!activeConnection.failure) {
+      activeConnection.channel.ack(delivery);
+    }
+  }
+
+  private async consume(
+    delivery: ConsumeMessage,
+    subscription: StoredSubscription,
+    activeConnection: RabbitMqConnection,
+  ): Promise<void> {
     let settled = false;
     const settle = (action: () => void): void => {
       if (settled || activeConnection.failure) {

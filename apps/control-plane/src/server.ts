@@ -49,6 +49,8 @@ import { LeaseReaper } from "./executions/application/lease-reaper.js";
 import { DispatchRedelivery } from "./executions/application/dispatch-redelivery.js";
 import { PostgresJobEventRepository } from "./jobs/infrastructure/postgres-job-event-repository.js";
 import { SchedulerCoordinator } from "./scheduling/application/scheduler-coordinator.js";
+import { handleDeadLetter } from "./dead-letters/application/handle-dead-letter.js";
+import { PostgresDeadLetterRepository } from "./dead-letters/infrastructure/postgres-dead-letter-repository.js";
 
 const MILLISECONDS_PER_DAY = 86_400_000;
 const MILLISECONDS_PER_SECOND = 1_000;
@@ -71,6 +73,7 @@ const outboxService = new PostgresOutboxService(database);
 const projectRepository = new PostgresProjectRepository(database);
 const workerRepository = new PostgresWorkerRepository(database);
 const projectApiKeyRepository = new PostgresProjectApiKeyRepository(database);
+const deadLetterRepository = new PostgresDeadLetterRepository(database);
 const projectLookup = createProjectLookup(projectRepository);
 const messageBus = await RabbitMqMessageBus.connect({ url: environment.rabbitMqUrl });
 const dispatchRedeliveryIntervalMs = environment.dispatchRedeliverySeconds * MILLISECONDS_PER_SECOND;
@@ -122,6 +125,10 @@ const retentionSweeper = environment.retentionDays > 0
       {
         name: "job_events",
         deleteExpired: (cutoff, limit) => jobEventRepository.deleteForFinishedJobsBefore(cutoff, limit),
+      },
+      {
+        name: "dead_letters",
+        deleteExpired: (cutoff, limit) => deadLetterRepository.deleteReceivedBefore(cutoff, limit),
       },
     ],
   })
@@ -263,6 +270,15 @@ const unsubscribeExecutionCancelled = await messageBus.subscribe({
     acknowledgement.ack();
   },
 });
+const stopDeadLetterIntake = await messageBus.consumeDeadLetters((delivery) => handleDeadLetter({
+  deadLetterRepository,
+  outboxService,
+  executionRepository,
+  jobRepository,
+  jobEventRepository,
+  queueLookup,
+  delivery,
+}));
 
 const app = buildApp({
   projectRepository,
@@ -274,6 +290,7 @@ const app = buildApp({
   workerRepository,
   messageBus,
   projectApiKeyRepository,
+  deadLetterRepository,
   auth: {
     adminToken: environment.adminToken,
     findProjectIdByApiKey: createProjectApiKeyLookup(projectApiKeyRepository),
@@ -316,6 +333,7 @@ app.addHook("onClose", async () => {
   await retryCoordinator.stop();
   await schedulerCoordinator.stop();
   await outboxPublisher.stop();
+  await stopDeadLetterIntake();
   await unsubscribeExecutionCancelled();
   await unsubscribeExecutionFailed();
   await unsubscribeExecutionSucceeded();

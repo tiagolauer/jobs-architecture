@@ -26,6 +26,7 @@ export class PrometheusMetrics {
   private readonly clock: () => Date;
   private readonly stateReader: PlatformStateReader;
   private readonly jobs: Gauge<"project_id" | "queue" | "status">;
+  private readonly deadLetters: Gauge<"reason">;
   private readonly outboxPendingEvents: Gauge;
   private readonly outboxOldestPendingAge: Gauge;
   private readonly workersOnline: Gauge;
@@ -38,6 +39,12 @@ export class PrometheusMetrics {
       name: "runner_jobs",
       help: "Unfinished jobs by project, queue and status",
       labelNames: ["project_id", "queue", "status"],
+      registers: [this.registry],
+    });
+    this.deadLetters = new Gauge({
+      name: "runner_dead_letters",
+      help: "Dead-lettered messages kept by the control plane, by reason",
+      labelNames: ["reason"],
       registers: [this.registry],
     });
     this.outboxPendingEvents = new Gauge({
@@ -78,6 +85,12 @@ export class PrometheusMetrics {
 
     for (const entry of state.jobBacklog) {
       this.jobs.set({ project_id: entry.projectId, queue: entry.queueName, status: entry.status }, entry.count);
+    }
+
+    this.deadLetters.reset();
+
+    for (const entry of state.deadLetters) {
+      this.deadLetters.set({ reason: entry.reason }, entry.count);
     }
 
     this.outboxPendingEvents.set(state.outboxPendingEvents);

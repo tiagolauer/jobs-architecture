@@ -1,5 +1,7 @@
 import Fastify, { type FastifyServerOptions } from "fastify";
 import { registerAuthHook, type AuthConfig } from "./auth/http/auth-hook.js";
+import type { DeadLetterRepository } from "./dead-letters/application/dead-letter-repository.js";
+import { registerDeadLetterRoutes } from "./dead-letters/http/dead-letter-routes.js";
 import type { JobRepository } from "./jobs/application/job-repository.js";
 import type { ExecutionCoordinator } from "./executions/application/execution-coordinator.js";
 import type { ExecutionRepository } from "./executions/application/execution-repository.js";
@@ -31,6 +33,7 @@ type BuildAppDependencies = Readonly<{
   workerRepository?: WorkerRepository;
   messageBus?: MessageBus;
   projectApiKeyRepository?: ProjectApiKeyRepository;
+  deadLetterRepository?: DeadLetterRepository;
   auth?: AuthConfig;
   observability?: ObservabilityConfig;
   logger?: FastifyServerOptions["logger"];
@@ -47,6 +50,7 @@ export const buildApp = ({
   workerRepository,
   messageBus,
   projectApiKeyRepository,
+  deadLetterRepository,
   auth,
   observability = {},
   logger = false,
@@ -92,6 +96,9 @@ export const buildApp = ({
   }
   if (workerRepository && messageBus) {
     registerWorkerRoutes(app, { projectLookup, workerRepository, messageBus });
+  }
+  if (deadLetterRepository) {
+    registerDeadLetterRoutes(app, { deadLetterRepository });
   }
 
   return app;

@@ -3,7 +3,7 @@ import { ExecutionStatus, type ExecutionStatus as ExecutionStatusValue } from ".
 
 export const EXECUTION_STATE_TRANSITIONS: Readonly<Record<ExecutionStatusValue, readonly ExecutionStatusValue[]>> = {
   [ExecutionStatus.CREATED]: [ExecutionStatus.DISPATCHED],
-  [ExecutionStatus.DISPATCHED]: [ExecutionStatus.RUNNING, ExecutionStatus.CANCELLED],
+  [ExecutionStatus.DISPATCHED]: [ExecutionStatus.RUNNING, ExecutionStatus.FAILED, ExecutionStatus.CANCELLED],
   [ExecutionStatus.RUNNING]: [
     ExecutionStatus.SUCCEEDED,
     ExecutionStatus.FAILED,

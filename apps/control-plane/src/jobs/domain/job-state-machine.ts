@@ -4,7 +4,7 @@ import { JobStatus, type JobStatus as JobStatusValue } from "./job-status.js";
 export const JOB_STATE_TRANSITIONS: Readonly<Record<JobStatusValue, readonly JobStatusValue[]>> = {
   [JobStatus.SCHEDULED]: [JobStatus.PENDING, JobStatus.CANCELLED],
   [JobStatus.PENDING]: [JobStatus.QUEUED, JobStatus.CANCELLED],
-  [JobStatus.QUEUED]: [JobStatus.RUNNING, JobStatus.CANCELLED],
+  [JobStatus.QUEUED]: [JobStatus.RUNNING, JobStatus.DEAD, JobStatus.CANCELLED],
   [JobStatus.RUNNING]: [
     JobStatus.CANCELLING,
     JobStatus.RETRYING,

@@ -5,8 +5,14 @@ export type JobBacklogEntry = Readonly<{
   count: number;
 }>;
 
+export type DeadLetterCount = Readonly<{
+  reason: string;
+  count: number;
+}>;
+
 export type PlatformState = Readonly<{
   jobBacklog: readonly JobBacklogEntry[];
+  deadLetters: readonly DeadLetterCount[];
   outboxPendingEvents: number;
   outboxOldestPendingAgeSeconds: number;
   workersOnline: number;

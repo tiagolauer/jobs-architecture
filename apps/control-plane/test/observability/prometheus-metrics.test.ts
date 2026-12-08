@@ -25,6 +25,7 @@ const createReader = (states: PlatformState[]): PlatformStateReader & { readonly
 
 const emptyState: PlatformState = {
   jobBacklog: [],
+  deadLetters: [],
   outboxPendingEvents: 0,
   outboxOldestPendingAgeSeconds: 0,
   workersOnline: 0,
@@ -37,6 +38,7 @@ describe("PrometheusMetrics", () => {
         { projectId: "prj_1", queueName: "emails", status: "pending", count: 7 },
         { projectId: "prj_1", queueName: "emails", status: "running", count: 2 },
       ],
+      deadLetters: [{ reason: "invalid_message", count: 2 }],
       outboxPendingEvents: 3,
       outboxOldestPendingAgeSeconds: 42.5,
       workersOnline: 4,
@@ -49,6 +51,7 @@ describe("PrometheusMetrics", () => {
     expect(reader.calls).toEqual([NOW]);
     expect(body).toContain('runner_jobs{project_id="prj_1",queue="emails",status="pending"} 7');
     expect(body).toContain('runner_jobs{project_id="prj_1",queue="emails",status="running"} 2');
+    expect(body).toContain('runner_dead_letters{reason="invalid_message"} 2');
     expect(body).toContain("runner_outbox_pending_events 3");
     expect(body).toContain("runner_outbox_oldest_pending_age_seconds 42.5");
     expect(body).toContain("runner_workers_online 4");
