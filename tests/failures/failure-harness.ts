@@ -249,6 +249,7 @@ const startControlPlane = async (
             executionRepository,
             jobRepository,
             jobEventRepository,
+            outboxRepository,
             message: parsed,
             database: transaction,
             leaseDurationMs: options.leaseDurationMs ?? TEST_LEASE_DURATION_MS,

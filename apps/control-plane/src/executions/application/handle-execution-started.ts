@@ -8,12 +8,15 @@ import { transitionExecution } from "../domain/execution-state-machine.js";
 import { ExecutionStatus } from "../domain/execution-status.js";
 import type { ExecutionRepository } from "./execution-repository.js";
 import type { DatabaseSession } from "../../shared/database/types.js";
+import type { OutboxRepository } from "../../shared/outbox/application/outbox-repository.js";
+import { createExecutionCancelRequestEvent } from "./execution-cancel-request.js";
 import { calculateLeaseExpiration, DEFAULT_LEASE_DURATION_MS } from "../domain/execution-lease.js";
 
 export type HandleExecutionStartedInput = Readonly<{
   executionRepository: ExecutionRepository;
   jobRepository: JobRepository;
   jobEventRepository: JobEventRepository;
+  outboxRepository: OutboxRepository;
   message: ExecutionStarted;
   database?: DatabaseSession;
   now?: () => Date;
@@ -24,6 +27,7 @@ export const handleExecutionStarted = async ({
   executionRepository,
   jobRepository,
   jobEventRepository,
+  outboxRepository,
   message,
   database,
   now = () => new Date(),
@@ -47,6 +51,18 @@ export const handleExecutionStarted = async ({
 
   if (!job) {
     throw new Error(`Job not found: ${execution.jobId}`);
+  }
+
+  if (execution.status === ExecutionStatus.CANCELLED) {
+    await outboxRepository.create(createExecutionCancelRequestEvent({
+      projectId: job.projectId,
+      jobId: job.id,
+      executionId: execution.id,
+      workerId: message.payload.workerId,
+      occurredAt: now(),
+    }), database);
+
+    return;
   }
 
   if (execution.status === ExecutionStatus.RUNNING && execution.workerId !== message.payload.workerId) {

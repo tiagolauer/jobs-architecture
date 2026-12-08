@@ -7,6 +7,7 @@ import { ExecutionStatus } from "../../src/executions/domain/execution-status.js
 import type { JobRepository } from "../../src/jobs/application/job-repository.js";
 import { createJob, type Job } from "../../src/jobs/domain/job.js";
 import { JobStatus } from "../../src/jobs/domain/job-status.js";
+import type { OutboxEvent } from "../../src/shared/outbox/domain/outbox-event.js";
 import { InMemoryJobEventRepository } from "../support/in-memory-job-event-repository.js";
 
 const NOW = new Date("2026-08-15T12:00:00.000Z");
@@ -133,6 +134,51 @@ describe("handleExecutionStarted", () => {
       leaseExpiresAt: "2026-08-15T12:00:30.000Z",
     });
     expect(jobRepository.jobs.get(job.id)).toEqual({ ...job, status: JobStatus.RUNNING });
+  });
+
+  it("asks the reporting worker to stop when the execution was cancelled before it started", async () => {
+    const executionRepository = new InMemoryExecutionRepository();
+    const jobRepository = new InMemoryJobRepository();
+    const jobEventRepository = new InMemoryJobEventRepository();
+    const outboxEvents: OutboxEvent[] = [];
+    const job = { ...createJob({ projectId: "prj_001", queueId: "que_001", payload: {} }), status: JobStatus.CANCELLED } as const;
+    const execution = {
+      ...createExecution({ jobId: job.id }),
+      status: ExecutionStatus.CANCELLED,
+      finishedAt: "2026-08-15T11:59:00.000Z",
+    } as const;
+    executionRepository.executions.set(execution.id, execution);
+    jobRepository.jobs.set(job.id, job);
+
+    await expect(handleExecutionStarted({
+      executionRepository,
+      jobRepository,
+      jobEventRepository,
+      outboxRepository: { create: async (event) => { outboxEvents.push(event); } },
+      message: createStartedMessage(execution.id, job.id),
+      now: () => NOW,
+    })).resolves.toBeUndefined();
+
+    expect(executionRepository.executions.get(execution.id)).toEqual(execution);
+    expect(jobRepository.jobs.get(job.id)).toEqual(job);
+    expect(executionRepository.saveCount).toBe(0);
+    expect(jobRepository.saveCount).toBe(0);
+    expect(jobEventRepository.events).toEqual([]);
+    expect(outboxEvents).toEqual([
+      expect.objectContaining({
+        eventType: "execution.cancel.requested",
+        aggregateId: execution.id,
+        projectId: job.projectId,
+        payload: {
+          messageId: `cancel:${execution.id}`,
+          messageType: "execution.cancel.requested",
+          version: 1,
+          occurredAt: NOW.toISOString(),
+          correlationId: job.id,
+          payload: { executionId: execution.id, jobId: job.id, workerId: "wrk_001", reason: "user_requested" },
+        },
+      }),
+    ]);
   });
 
   it("rejects a duplicate start from a different worker", async () => {

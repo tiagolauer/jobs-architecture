@@ -55,11 +55,15 @@ class InMemoryJobRepository implements Pick<JobRepository, "findById" | "transit
   }
 }
 
-class InMemoryExecutionRepository implements Pick<ExecutionRepository, "findLatestByJobId"> {
+class InMemoryExecutionRepository implements Pick<ExecutionRepository, "findLatestByJobId" | "save"> {
   execution: Execution | undefined;
 
   async findLatestByJobId(jobId: string): Promise<Execution | undefined> {
     return this.execution?.jobId === jobId ? this.execution : undefined;
+  }
+
+  async save(execution: Execution): Promise<void> {
+    this.execution = execution;
   }
 }
 
@@ -117,7 +121,96 @@ describe("cancelJob", () => {
       .resolves.toEqual({ ok: false, error: "JOB_NOT_FOUND" });
   });
 
-  it("rejects cancellation after a job has started dispatching", async () => {
+  it("cancels a queued job and its dispatched execution without contacting any worker", async () => {
+    const jobRepository = new InMemoryJobRepository();
+    const executionRepository = new InMemoryExecutionRepository();
+    const outboxRepository = new InMemoryOutboxRepository();
+    const job = createJobWithStatus(JobStatus.QUEUED);
+    const execution = { ...createExecution({ jobId: job.id }), status: ExecutionStatus.DISPATCHED } as const;
+    jobRepository.jobs.set(job.id, job);
+    executionRepository.execution = execution;
+    const input = {
+      projectLookup,
+      jobRepository,
+      executionRepository,
+      outboxRepository,
+      outboxService: new InMemoryOutboxService(),
+      projectId: project.id,
+      jobId: job.id,
+      now: () => new Date("2026-12-08T12:00:00.000Z"),
+    };
+
+    const first = await cancelJob(input);
+    const second = await cancelJob(input);
+
+    expect(first).toEqual({ ok: true, job: { ...job, status: JobStatus.CANCELLED } });
+    expect(second).toEqual(first);
+    expect(jobRepository.cancellations).toBe(1);
+    expect(executionRepository.execution).toEqual({
+      ...execution,
+      status: ExecutionStatus.CANCELLED,
+      finishedAt: "2026-12-08T12:00:00.000Z",
+    });
+    expect(outboxRepository.events).toEqual([]);
+  });
+
+  it("requests a running cancellation when the execution starts before the queued job is cancelled", async () => {
+    const jobRepository = new InMemoryJobRepository();
+    const executionRepository = new InMemoryExecutionRepository();
+    const outboxRepository = new InMemoryOutboxRepository();
+    const queuedSnapshot = createJobWithStatus(JobStatus.QUEUED);
+    const execution = {
+      ...createExecution({ jobId: queuedSnapshot.id }),
+      status: ExecutionStatus.RUNNING,
+      workerId: "wrk_550e8400-e29b-41d4-a716-446655440000",
+    } as const;
+    jobRepository.jobs.set(queuedSnapshot.id, queuedSnapshot);
+    executionRepository.execution = execution;
+    const racingJobRepository = {
+      findById: async (projectId: string, jobId: string) => {
+        const job = await jobRepository.findById(projectId, jobId);
+        jobRepository.jobs.set(queuedSnapshot.id, { ...queuedSnapshot, status: JobStatus.RUNNING });
+
+        return job;
+      },
+      transitionStatus: jobRepository.transitionStatus.bind(jobRepository),
+    };
+
+    await expect(cancelJob({
+      projectLookup,
+      jobRepository: racingJobRepository,
+      executionRepository,
+      outboxRepository,
+      outboxService: new InMemoryOutboxService(),
+      projectId: project.id,
+      jobId: queuedSnapshot.id,
+    })).resolves.toMatchObject({ ok: true, job: { status: JobStatus.CANCELLING } });
+    expect(executionRepository.execution).toEqual(execution);
+    expect(outboxRepository.events).toHaveLength(1);
+  });
+
+  it.each([JobStatus.RETRYING, JobStatus.SUCCEEDED, JobStatus.DEAD] as const)(
+    "rejects cancellation of a %s job",
+    async (status) => {
+      const jobRepository = new InMemoryJobRepository();
+      const executionRepository = new InMemoryExecutionRepository();
+      const job = createJobWithStatus(status);
+      jobRepository.jobs.set(job.id, job);
+
+      await expect(cancelJob({
+        projectLookup,
+        jobRepository,
+        executionRepository,
+        outboxRepository: new InMemoryOutboxRepository(),
+        outboxService: new InMemoryOutboxService(),
+        projectId: project.id,
+        jobId: job.id,
+      })).resolves.toEqual({ ok: false, error: "JOB_NOT_CANCELLABLE" });
+      expect(jobRepository.cancellations).toBe(0);
+    },
+  );
+
+  it("rejects a queued cancellation when the execution store is unavailable", async () => {
     const jobRepository = new InMemoryJobRepository();
     const job = createJobWithStatus(JobStatus.QUEUED);
     jobRepository.jobs.set(job.id, job);

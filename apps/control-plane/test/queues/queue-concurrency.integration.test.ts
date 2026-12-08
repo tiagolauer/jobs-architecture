@@ -1,15 +1,18 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createTestPostgres, isDockerAvailable } from "@jobs-architecture/testing";
 import { dispatchJob } from "../../src/executions/application/dispatch-job.js";
+import { handleExecutionStarted } from "../../src/executions/application/handle-execution-started.js";
 import { RetryCoordinator } from "../../src/executions/application/retry-coordinator.js";
 import { createExecution } from "../../src/executions/domain/execution.js";
 import { ExecutionStatus } from "../../src/executions/domain/execution-status.js";
 import { PostgresExecutionRepository } from "../../src/executions/infrastructure/postgres-execution-repository.js";
+import { cancelJob } from "../../src/jobs/application/cancel-job.js";
 import { createJob, type Job } from "../../src/jobs/domain/job.js";
 import { JobStatus, type JobStatus as JobStatusValue } from "../../src/jobs/domain/job-status.js";
 import { PostgresJobEventRepository } from "../../src/jobs/infrastructure/postgres-job-event-repository.js";
 import { PostgresJobRepository } from "../../src/jobs/infrastructure/postgres-job-repository.js";
 import { controlPlaneMigrations } from "../../src/migrations.js";
+import { createProjectLookup } from "../../src/projects/application/project-lookup.js";
 import { createProject } from "../../src/projects/domain/project.js";
 import { PostgresProjectRepository } from "../../src/projects/infrastructure/postgres-project-repository.js";
 import { createQueueLookup } from "../../src/queues/application/queue-lookup.js";
@@ -203,6 +206,82 @@ describeDocker("queue concurrency limit", () => {
     await expect(dispatch(newer)).resolves.toMatchObject({ ok: false, error: "QUEUE_BACKLOGGED" });
     await expect(dispatch(older)).resolves.toMatchObject({ ok: true });
     await expect(dispatch(newer)).resolves.toMatchObject({ ok: true });
+  }, TEST_TIMEOUT);
+
+  it("frees the slot when a queued job is cancelled before any worker starts it", async () => {
+    const queue = await createScenarioQueue(1);
+    const stuck = await createStoredJob(queue);
+    const waiting = await createStoredJob(queue);
+    await expect(dispatch(stuck)).resolves.toMatchObject({ ok: true });
+    await expect(drainScheduler()).resolves.toBe(0);
+
+    await expect(cancelJob({
+      projectLookup: createProjectLookup(projectRepository),
+      jobRepository,
+      executionRepository,
+      outboxRepository,
+      outboxService,
+      projectId: queue.projectId,
+      jobId: stuck.id,
+    })).resolves.toMatchObject({ ok: true, job: { status: JobStatus.CANCELLED } });
+
+    await expect(executionRepository.listByJob(stuck.id)).resolves.toEqual([
+      expect.objectContaining({ status: ExecutionStatus.CANCELLED, workerId: null, finishedAt: expect.any(String) }),
+    ]);
+    await expect(drainScheduler()).resolves.toBe(1);
+    await expect(statusOf(waiting)).resolves.toBe(JobStatus.QUEUED);
+    await expect(statusOf(stuck)).resolves.toBe(JobStatus.CANCELLED);
+  }, TEST_TIMEOUT);
+
+  it("answers a late start of a cancelled execution with a cancel request for that worker", async () => {
+    const queue = await createScenarioQueue(1);
+    const job = await createStoredJob(queue);
+    const dispatched = await dispatch(job);
+
+    if (!dispatched.ok) {
+      throw new Error("Dispatch should succeed");
+    }
+
+    await cancelJob({
+      projectLookup: createProjectLookup(projectRepository),
+      jobRepository,
+      executionRepository,
+      outboxRepository,
+      outboxService,
+      projectId: queue.projectId,
+      jobId: job.id,
+    });
+    await outboxService.transaction((transaction) => handleExecutionStarted({
+      executionRepository,
+      jobRepository,
+      jobEventRepository,
+      outboxRepository,
+      message: {
+        messageId: `late-start-${job.id}`,
+        messageType: "execution.started",
+        version: 1,
+        occurredAt: NOW.toISOString(),
+        correlationId: job.id,
+        payload: {
+          executionId: dispatched.executionId,
+          jobId: job.id,
+          workerId: "wrk_550e8400-e29b-41d4-a716-446655440000",
+          startedAt: NOW.toISOString(),
+        },
+      },
+      database: transaction,
+    }));
+
+    const { rows } = await database!.query<{ event_type: string; payload: { payload: { workerId: string } } }>(
+      "SELECT event_type, payload FROM events_outbox WHERE aggregate_id = $1 ORDER BY created_at",
+      [dispatched.executionId],
+    );
+    expect(rows.map(({ event_type }) => event_type)).toEqual(["execution.requested", "execution.cancel.requested"]);
+    expect(rows[1]?.payload.payload.workerId).toBe("wrk_550e8400-e29b-41d4-a716-446655440000");
+    await expect(statusOf(job)).resolves.toBe(JobStatus.CANCELLED);
+    await expect(executionRepository.listByJob(job.id)).resolves.toEqual([
+      expect.objectContaining({ status: ExecutionStatus.CANCELLED, workerId: null, startedAt: null }),
+    ]);
   }, TEST_TIMEOUT);
 
   it("keeps dispatching other queues while one queue is saturated", async () => {

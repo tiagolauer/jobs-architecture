@@ -19,6 +19,12 @@ describe("execution state machine", () => {
     expect(canTransitionExecution(ExecutionStatus.CANCELLED, ExecutionStatus.SUCCEEDED)).toBe(false);
   });
 
+  it("allows a dispatched execution to be cancelled before any worker starts it", () => {
+    expect(transitionExecution(ExecutionStatus.DISPATCHED, ExecutionStatus.CANCELLED)).toBe(ExecutionStatus.CANCELLED);
+    expect(canTransitionExecution(ExecutionStatus.CREATED, ExecutionStatus.CANCELLED)).toBe(false);
+    expect(canTransitionExecution(ExecutionStatus.CANCELLED, ExecutionStatus.RUNNING)).toBe(false);
+  });
+
   it("allows every transition in the explicit table", () => {
     for (const [from, destinations] of Object.entries(EXECUTION_STATE_TRANSITIONS) as Array<[
       ExecutionStatusValue,

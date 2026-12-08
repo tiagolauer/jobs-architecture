@@ -50,7 +50,7 @@ const findFreePort = (): Promise<number> => new Promise((resolve, reject) => {
 });
 
 describeDocker("control plane process (requires Docker and a built server)", () => {
-  it("authenticates, enforces queue concurrency, exposes operations and stops on SIGTERM", async () => {
+  it("authenticates, enforces queue concurrency, cancels queued work, exposes operations and stops on SIGTERM", async () => {
     if (!existsSync(SERVER_ENTRY)) {
       throw new Error("apps/control-plane/dist/server.js is missing. Run pnpm build before this test.");
     }
@@ -185,6 +185,75 @@ describeDocker("control plane process (requires Docker and a built server)", () 
       expect(metrics.body).toContain("runner_workers_online 1");
       expect(metrics.body).toContain("runner_outbox_pending_events 0");
       expect(metrics.body).toContain('route="/api/v1/projects/:projectId/jobs",status_code="201"');
+
+      await worker.shutdown();
+      worker = undefined;
+
+      const stuck = await request<{ id: string; status: string }>("POST", `${projectPath}/jobs`, apiKey, {
+        type: "demo.held",
+        queue: "default",
+        payload: null,
+      });
+      const waiting = await request<{ id: string; status: string }>("POST", `${projectPath}/jobs`, apiKey, {
+        type: "demo.slow",
+        queue: "default",
+        payload: { index: SUBMITTED_JOBS },
+      });
+      const cancellation = await request<{ id: string; status: string }>(
+        "POST",
+        `${projectPath}/jobs/${stuck.body.id}/cancel`,
+        apiKey,
+      );
+      expect(stuck.body.status).toBe("queued");
+      expect(waiting.body.status).toBe("pending");
+      expect(cancellation.status).toBe(200);
+      expect(cancellation.body).toEqual({ id: stuck.body.id, status: "cancelled" });
+
+      await waitFor(async () => {
+        const job = await request<{ status: string }>("GET", `${projectPath}/jobs/${waiting.body.id}`, apiKey);
+
+        return job.body.status === "queued" ? job : undefined;
+      }, "the freed slot to admit the waiting job");
+
+      let staleRunAborted = false;
+      worker = createWorker({
+        projectId: project.body.id,
+        name: "server-process-worker",
+        queues: ["default"],
+        transport: new RabbitMqWorkerTransport({ url: rabbitMq.connectionString }),
+        heartbeatIntervalMs: 500,
+        gracePeriodMs: 5_000,
+      });
+      worker.handle("demo.slow", async (payload) => payload);
+      worker.handle("demo.held", async (_payload, context) => {
+        await new Promise<void>((resolve) => {
+          if (context.signal.aborted) {
+            resolve();
+            return;
+          }
+          context.signal.addEventListener("abort", () => resolve(), { once: true });
+        });
+        staleRunAborted = true;
+        context.throwIfCancelled();
+
+        return null;
+      });
+      await worker.start();
+
+      await waitFor(async () => {
+        const job = await request<{ status: string }>("GET", `${projectPath}/jobs/${waiting.body.id}`, apiKey);
+
+        return job.body.status === "succeeded" ? job : undefined;
+      }, "the waiting job to succeed");
+      await waitFor(async () => (staleRunAborted ? true : undefined), "the stale run to be aborted");
+      const cancelledJob = await request<{ status: string }>("GET", `${projectPath}/jobs/${stuck.body.id}`, apiKey);
+      const cancelledExecutions = await request<readonly { status: string; workerId: string | null }[]>(
+        "GET",
+        `${projectPath}/jobs/${stuck.body.id}/executions`,
+        apiKey,
+      );
+      expect(cancelledJob.body.status).toBe("cancelled");
+      expect(cancelledExecutions.body).toEqual([expect.objectContaining({ status: "cancelled", workerId: null })]);
 
       await worker.shutdown();
       worker = undefined;

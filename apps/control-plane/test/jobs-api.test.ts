@@ -356,14 +356,56 @@ describe("job HTTP routes", () => {
     expect(outboxRepository.events).toHaveLength(1);
   });
 
-  it("isolates cancellation by project and rejects jobs that started dispatching", async () => {
+  it("cancels a queued job together with its dispatched execution", async () => {
+    const projectRepository = new InMemoryProjectRepository();
+    const jobRepository = new InMemoryJobRepository();
+    const executionRepository = new InMemoryExecutionRepository();
+    const outboxRepository = new InMemoryOutboxRepository();
+    const project = createProject({ slug: "cancel-queued" });
+    const job: Job = {
+      ...createJob({ projectId: project.id, queueId: "que_550e8400-e29b-41d4-a716-446655440000", payload: {} }),
+      status: JobStatus.QUEUED,
+    };
+    const execution = { ...createExecution({ jobId: job.id }), status: ExecutionStatus.DISPATCHED } as const;
+    await projectRepository.create(project);
+    await jobRepository.create(job);
+    await executionRepository.create(execution);
+    const app = buildApp({
+      projectRepository,
+      queueRepository: new InMemoryQueueRepository(),
+      jobRepository,
+      executionRepository,
+      outboxRepository,
+      outboxService: new InMemoryOutboxService(),
+      executionCoordinator,
+    });
+    apps.push(app);
+
+    const request = { method: "POST" as const, url: `/api/v1/projects/${project.id}/jobs/${job.id}/cancel` };
+    const first = await app.inject(request);
+    const second = await app.inject(request);
+    const executions = await app.inject({
+      method: "GET",
+      url: `/api/v1/projects/${project.id}/jobs/${job.id}/executions`,
+    });
+
+    expect(first.statusCode).toBe(200);
+    expect(first.json()).toEqual({ id: job.id, status: "cancelled" });
+    expect(second.json()).toEqual(first.json());
+    expect(executions.json()).toEqual([
+      expect.objectContaining({ id: execution.id, status: "cancelled", finishedAt: expect.any(String) }),
+    ]);
+    expect(outboxRepository.events).toEqual([]);
+  });
+
+  it("isolates cancellation by project and rejects jobs that already finished", async () => {
     const projectRepository = new InMemoryProjectRepository();
     const jobRepository = new InMemoryJobRepository();
     const owner = createProject({ slug: "cancel-owner" });
     const otherProject = createProject({ slug: "cancel-other" });
     const job: Job = {
       ...createJob({ projectId: owner.id, queueId: "que_550e8400-e29b-41d4-a716-446655440000", payload: {} }),
-      status: JobStatus.QUEUED,
+      status: JobStatus.SUCCEEDED,
     };
     await projectRepository.create(owner);
     await projectRepository.create(otherProject);
@@ -372,6 +414,9 @@ describe("job HTTP routes", () => {
       projectRepository,
       queueRepository: new InMemoryQueueRepository(),
       jobRepository,
+      executionRepository: new InMemoryExecutionRepository(),
+      outboxRepository: new InMemoryOutboxRepository(),
+      outboxService: new InMemoryOutboxService(),
       executionCoordinator,
     });
     apps.push(app);

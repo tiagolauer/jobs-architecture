@@ -160,6 +160,7 @@ const unsubscribeExecutionStarted = await messageBus.subscribe({
         executionRepository,
         jobRepository,
         jobEventRepository,
+        outboxRepository,
         message: parsedMessage,
         database: transaction,
       }),

@@ -285,6 +285,7 @@ describeDocker("Distributed execution E2E (requires Docker: PostgreSQL + RabbitM
               executionRepository,
               jobRepository,
               jobEventRepository,
+              outboxRepository,
               message: parsedMessage,
               database: transaction,
             }),
