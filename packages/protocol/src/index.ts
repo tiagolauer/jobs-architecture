@@ -1,3 +1,4 @@
+export * from "./dead-letter.js";
 export * from "./envelope.js";
 export * from "./message-bus.js";
 export * from "./messages.js";

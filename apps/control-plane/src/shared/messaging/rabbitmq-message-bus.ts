@@ -1,10 +1,18 @@
 import { connect, type ChannelModel, type ConfirmChannel, type ConsumeMessage } from "amqplib";
-import { isProtocolValidationError, unknownMessageEnvelopeSchema } from "@jobs-architecture/protocol";
+import {
+  createDeadLetterHeaders,
+  DEAD_LETTER_EXCHANGE,
+  DEAD_LETTER_QUEUE,
+  DeadLetterReason,
+  isProtocolValidationError,
+  unknownMessageEnvelopeSchema,
+} from "@jobs-architecture/protocol";
 import type { MessageAcknowledgement, MessageEnvelope } from "@jobs-architecture/protocol";
 import type { MessageBus, Subscription } from "./message-bus.js";
 
 export const EXECUTIONS_EXCHANGE = "runner.executions";
 const EXCHANGE_TYPE = "topic";
+const DEAD_LETTER_EXCHANGE_TYPE = "fanout";
 const DEFAULT_CONFIRM_TIMEOUT_MS = 10_000;
 const DEFAULT_RECONNECT_DELAY_MS = 100;
 
@@ -170,6 +178,9 @@ export class RabbitMqMessageBus implements MessageBus {
     try {
       const channel = await connection.createConfirmChannel();
       await channel.assertExchange(EXECUTIONS_EXCHANGE, EXCHANGE_TYPE, { durable: true });
+      await channel.assertExchange(DEAD_LETTER_EXCHANGE, DEAD_LETTER_EXCHANGE_TYPE, { durable: true });
+      await channel.assertQueue(DEAD_LETTER_QUEUE, { durable: true });
+      await channel.bindQueue(DEAD_LETTER_QUEUE, DEAD_LETTER_EXCHANGE, "");
       let resolveClosed: ((error: Error) => void) | undefined;
       const closed = new Promise<Error>((resolve) => {
         resolveClosed = resolve;
@@ -291,24 +302,28 @@ export class RabbitMqMessageBus implements MessageBus {
     }
 
     let settled = false;
-    const reject = (requeue: boolean): void => {
+    const settle = (action: () => void): void => {
       if (settled || activeConnection.failure) {
         return;
       }
 
-      activeConnection.channel.nack(delivery, false, requeue);
       settled = true;
+      action();
+    };
+    const requeue = (): void => settle(() => activeConnection.channel.nack(delivery, false, true));
+    const deadLetter = (reason: DeadLetterReason): Promise<void> => {
+      if (settled || activeConnection.failure) {
+        return Promise.resolve();
+      }
+
+      settled = true;
+      return this.deadLetter(delivery, subscription.queueName, reason, activeConnection);
     };
     const acknowledgement: MessageAcknowledgement = {
-      ack: () => {
-        if (settled || activeConnection.failure) {
-          return;
-        }
-
-        activeConnection.channel.ack(delivery);
-        settled = true;
+      ack: () => settle(() => activeConnection.channel.ack(delivery)),
+      nack: () => {
+        void deadLetter(DeadLetterReason.REJECTED_BY_CONSUMER);
       },
-      nack: () => reject(false),
     };
 
     let message: MessageEnvelope<unknown, string>;
@@ -321,17 +336,54 @@ export class RabbitMqMessageBus implements MessageBus {
         payload: subscription.parsePayload(decodedMessage.payload),
       };
     } catch {
-      reject(false);
+      await deadLetter(DeadLetterReason.INVALID_MESSAGE);
       return;
     }
 
     try {
       await subscription.onMessage(message, acknowledgement);
     } catch (error) {
-      const disposition = isProtocolValidationError(error)
-        ? "discard"
-        : subscription.classifyError?.(error) ?? "requeue";
-      reject(disposition === "requeue");
+      if (isProtocolValidationError(error)) {
+        await deadLetter(DeadLetterReason.INVALID_MESSAGE);
+        return;
+      }
+
+      if (subscription.classifyError?.(error) === "discard") {
+        await deadLetter(DeadLetterReason.REJECTED_BY_CONSUMER);
+        return;
+      }
+
+      requeue();
+    }
+  }
+
+  private async deadLetter(
+    delivery: ConsumeMessage,
+    sourceQueue: string,
+    reason: DeadLetterReason,
+    activeConnection: RabbitMqConnection,
+  ): Promise<void> {
+    if (activeConnection.failure) {
+      return;
+    }
+
+    try {
+      activeConnection.channel.publish(DEAD_LETTER_EXCHANGE, delivery.fields.routingKey, delivery.content, {
+        contentType: delivery.properties.contentType,
+        persistent: true,
+        type: delivery.properties.type,
+        headers: createDeadLetterHeaders(reason, sourceQueue, new Date()),
+      });
+      await this.waitForConfirms(activeConnection);
+    } catch {
+      if (!activeConnection.failure) {
+        activeConnection.channel.nack(delivery, false, true);
+      }
+      return;
+    }
+
+    if (!activeConnection.failure) {
+      activeConnection.channel.ack(delivery);
     }
   }
 }

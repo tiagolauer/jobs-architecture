@@ -1,5 +1,9 @@
 import { connect, type ChannelModel, type ConfirmChannel, type ConsumeMessage } from "amqplib";
 import {
+  createDeadLetterHeaders,
+  DEAD_LETTER_EXCHANGE,
+  DEAD_LETTER_QUEUE,
+  DeadLetterReason,
   unknownMessageEnvelopeSchema,
   type MessageAcknowledgement,
   type MessageBus,
@@ -9,6 +13,7 @@ import {
 
 export const EXECUTIONS_EXCHANGE = "runner.executions";
 const EXCHANGE_TYPE = "topic";
+const DEAD_LETTER_EXCHANGE_TYPE = "fanout";
 const DEFAULT_CONFIRM_TIMEOUT_MS = 10_000;
 const UNLIMITED_PREFETCH = 0;
 
@@ -135,6 +140,9 @@ export class RabbitMqWorkerTransport implements WorkerTransport {
     try {
       const channel = await connection.createConfirmChannel();
       await channel.assertExchange(EXECUTIONS_EXCHANGE, EXCHANGE_TYPE, { durable: true });
+      await channel.assertExchange(DEAD_LETTER_EXCHANGE, DEAD_LETTER_EXCHANGE_TYPE, { durable: true });
+      await channel.assertQueue(DEAD_LETTER_QUEUE, { durable: true });
+      await channel.bindQueue(DEAD_LETTER_QUEUE, DEAD_LETTER_EXCHANGE, "");
       let closeTransport: ((error: Error) => void) | undefined;
       const closed = new Promise<Error>((resolve) => {
         closeTransport = resolve;
@@ -213,6 +221,13 @@ export class RabbitMqWorkerTransport implements WorkerTransport {
     }
 
     let settled = false;
+    const deadLetter = (reason: DeadLetterReason): Promise<void> => {
+      if (settled || activeConnection.failure) {
+        return Promise.resolve();
+      }
+      settled = true;
+      return this.deadLetter(delivery, subscription.queueName, reason, activeConnection);
+    };
     const acknowledgement: MessageAcknowledgement = {
       ack: () => {
         if (settled || activeConnection.failure) {
@@ -222,23 +237,56 @@ export class RabbitMqWorkerTransport implements WorkerTransport {
         settled = true;
       },
       nack: () => {
-        if (settled || activeConnection.failure) {
-          return;
-        }
-        activeConnection.channel.nack(delivery, false, false);
-        settled = true;
+        void deadLetter(DeadLetterReason.REJECTED_BY_CONSUMER);
       },
     };
 
+    let message: MessageEnvelope<TPayload, string>;
     try {
       const decodedMessage = unknownMessageEnvelopeSchema.parse(JSON.parse(delivery.content.toString())) as MessageEnvelope<unknown, string>;
-      const message: MessageEnvelope<TPayload, string> = {
+      message = {
         ...decodedMessage,
         payload: subscription.parsePayload(decodedMessage.payload),
       };
+    } catch {
+      await deadLetter(DeadLetterReason.INVALID_MESSAGE);
+      return;
+    }
+
+    try {
       await subscription.onMessage(message, acknowledgement);
     } catch {
-      acknowledgement.nack();
+      await deadLetter(DeadLetterReason.REJECTED_BY_CONSUMER);
+    }
+  }
+
+  private async deadLetter(
+    delivery: ConsumeMessage,
+    sourceQueue: string,
+    reason: DeadLetterReason,
+    activeConnection: RabbitMqConnection,
+  ): Promise<void> {
+    if (activeConnection.failure) {
+      return;
+    }
+
+    try {
+      activeConnection.channel.publish(DEAD_LETTER_EXCHANGE, delivery.fields.routingKey, delivery.content, {
+        contentType: delivery.properties.contentType,
+        persistent: true,
+        type: delivery.properties.type,
+        headers: createDeadLetterHeaders(reason, sourceQueue, new Date()),
+      });
+      await this.waitForConfirms(activeConnection);
+    } catch {
+      if (!activeConnection.failure) {
+        activeConnection.channel.nack(delivery, false, true);
+      }
+      return;
+    }
+
+    if (!activeConnection.failure) {
+      activeConnection.channel.ack(delivery);
     }
   }
 }

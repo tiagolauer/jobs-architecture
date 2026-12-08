@@ -2,6 +2,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { connect } from "amqplib";
 import { createTestRabbitMq, isDockerAvailable, type TestRabbitMq } from "@jobs-architecture/testing";
 import {
+  DEAD_LETTER_QUEUE,
+  DeadLetterHeader,
+  DeadLetterReason,
   workerRegisteredSchema,
   type ExecutionRequestedMessage,
   type MessageEnvelope,
@@ -107,6 +110,71 @@ describeDocker("RabbitMqWorkerTransport recovery", () => {
     }
 
     expect(recovered).toBe(true);
+  }, TEST_TIMEOUT_MS);
+
+  it("dead-letters a request it cannot parse instead of dropping it", async () => {
+    const deadLetterTransport = new RabbitMqWorkerTransport({ url: rabbitMq.connectionString });
+    const queueName = "worker.prj_dead_letter.worker.default";
+    const routingKey = "project.prj_dead_letter.queue.default";
+    const handled: string[] = [];
+    const invalidMessage = {
+      messageId: "msg_worker_dead_letter",
+      messageType: "execution.requested",
+      version: 1,
+      occurredAt: "2026-12-08T12:00:00.000Z",
+      correlationId: "job_dead_letter",
+      payload: { unexpected: true },
+    } as const;
+
+    await deadLetterTransport.connect();
+    await deadLetterTransport.subscribe({
+      queueName,
+      routingKey,
+      parsePayload: () => {
+        throw new Error("invalid execution request");
+      },
+      onMessage: async (message, acknowledgement) => {
+        handled.push(message.messageId);
+        acknowledgement.ack();
+      },
+    });
+
+    const observer = await connect(rabbitMq.connectionString);
+    try {
+      const channel = await observer.createConfirmChannel();
+      channel.publish(EXECUTIONS_EXCHANGE, routingKey, Buffer.from(JSON.stringify(invalidMessage)), {
+        contentType: "application/json",
+        persistent: true,
+      });
+      await channel.waitForConfirms();
+
+      const deadline = Date.now() + RECOVERY_TIMEOUT_MS;
+      const isExpectedDeadLetter = (content: Buffer): boolean =>
+        (JSON.parse(content.toString()) as { messageId?: string }).messageId === invalidMessage.messageId;
+      let deadLetter = await channel.get(DEAD_LETTER_QUEUE, { noAck: true });
+      while ((!deadLetter || !isExpectedDeadLetter(deadLetter.content)) && Date.now() < deadline) {
+        if (!deadLetter) {
+          await new Promise<void>((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
+        }
+        deadLetter = await channel.get(DEAD_LETTER_QUEUE, { noAck: true });
+      }
+
+      if (!deadLetter) {
+        throw new Error("Dead letter was not observed");
+      }
+
+      expect(handled).toEqual([]);
+      expect(JSON.parse(deadLetter.content.toString())).toEqual(invalidMessage);
+      expect(deadLetter.fields.routingKey).toBe(routingKey);
+      expect(deadLetter.properties.headers).toMatchObject({
+        [DeadLetterHeader.REASON]: DeadLetterReason.INVALID_MESSAGE,
+        [DeadLetterHeader.SOURCE_QUEUE]: queueName,
+      });
+      await expect(channel.checkQueue(queueName)).resolves.toMatchObject({ messageCount: 0 });
+    } finally {
+      await observer.close();
+      await deadLetterTransport.close();
+    }
   }, TEST_TIMEOUT_MS);
 
   it("removes an ephemeral cancellation queue while preserving a durable execution queue", async () => {

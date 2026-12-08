@@ -1,6 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { connect, type ConsumeMessage } from "amqplib";
 import { createTestRabbitMq } from "@jobs-architecture/testing";
 import {
+  DEAD_LETTER_QUEUE,
+  DeadLetterHeader,
+  DeadLetterReason,
   executionSucceededPayloadSchema,
   executionSucceededSchema,
   type MessageEnvelope,
@@ -229,6 +233,104 @@ describe("RabbitMqMessageBus", () => {
     }
 
     expect(attempts).toBe(1);
+  }, TEST_TIMEOUT);
+
+  const collectDeadLetters = async (expectedMessageIds: readonly string[]): Promise<Map<string, ConsumeMessage>> => {
+    if (!rabbitMq) {
+      throw new Error("RabbitMQ was not initialized");
+    }
+
+    const observer = await connect(rabbitMq.connectionString);
+    const channel = await observer.createChannel();
+    const deadLetters = new Map<string, ConsumeMessage>();
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const timeout = setTimeout(
+          () => reject(new Error(`Dead letters not observed: ${expectedMessageIds.join(", ")}`)),
+          DELIVERY_TIMEOUT,
+        );
+        void channel.consume(DEAD_LETTER_QUEUE, (delivery) => {
+          if (!delivery) {
+            return;
+          }
+
+          const messageId = (JSON.parse(delivery.content.toString()) as { messageId?: string }).messageId;
+          channel.ack(delivery);
+          if (messageId && expectedMessageIds.includes(messageId)) {
+            deadLetters.set(messageId, delivery);
+          }
+          if (deadLetters.size === expectedMessageIds.length) {
+            clearTimeout(timeout);
+            resolve();
+          }
+        }).catch(reject);
+      });
+    } finally {
+      await observer.close();
+    }
+
+    return deadLetters;
+  };
+
+  it("dead-letters discarded messages with their reason, source queue and original routing key", async () => {
+    if (!messageBus) {
+      throw new Error("RabbitMQ message bus was not initialized");
+    }
+
+    const queueName = "rabbitmq-message-bus-dead-letter-test";
+    const routingKey = executionRoutingKey("project-dead-letter", "queue-dead-letter");
+    const rejectedError = new Error("REJECTED");
+    let handled = 0;
+    const unsubscribe = await messageBus.subscribe<TestMessagePayload>({
+      queueName,
+      routingKey,
+      parsePayload: parseTestMessagePayload,
+      classifyError: (error) => error === rejectedError ? "discard" : "requeue",
+      onMessage: async (message, acknowledgement) => {
+        handled += 1;
+        if (message.messageId === "dead-letter-nacked") {
+          acknowledgement.nack();
+          return;
+        }
+        throw rejectedError;
+      },
+    });
+    const envelope = (messageId: string, payload: unknown): MessageEnvelope<unknown, "test.message"> => ({
+      messageId,
+      messageType: "test.message",
+      version: 1,
+      occurredAt: "2026-12-08T12:00:00.000Z",
+      correlationId: "correlation-dead-letter",
+      payload,
+    });
+
+    try {
+      await messageBus.publish(routingKey, envelope("dead-letter-invalid", { value: 1 }));
+      await messageBus.publish(routingKey, envelope("dead-letter-rejected", { value: "rejected" }));
+      await messageBus.publish(routingKey, envelope("dead-letter-nacked", { value: "nacked" }));
+      const deadLetters = await collectDeadLetters(["dead-letter-invalid", "dead-letter-rejected", "dead-letter-nacked"]);
+
+      expect(handled).toBe(2);
+      expect(deadLetters.get("dead-letter-invalid")?.properties.headers).toMatchObject({
+        [DeadLetterHeader.REASON]: DeadLetterReason.INVALID_MESSAGE,
+        [DeadLetterHeader.SOURCE_QUEUE]: queueName,
+        [DeadLetterHeader.DEAD_LETTERED_AT]: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+      });
+      expect(deadLetters.get("dead-letter-rejected")?.properties.headers).toMatchObject({
+        [DeadLetterHeader.REASON]: DeadLetterReason.REJECTED_BY_CONSUMER,
+        [DeadLetterHeader.SOURCE_QUEUE]: queueName,
+      });
+      expect(deadLetters.get("dead-letter-nacked")?.properties.headers).toMatchObject({
+        [DeadLetterHeader.REASON]: DeadLetterReason.REJECTED_BY_CONSUMER,
+      });
+      expect(deadLetters.get("dead-letter-invalid")?.fields.routingKey).toBe(routingKey);
+      expect(JSON.parse(deadLetters.get("dead-letter-invalid")!.content.toString())).toEqual(
+        envelope("dead-letter-invalid", { value: 1 }),
+      );
+    } finally {
+      await unsubscribe();
+    }
   }, TEST_TIMEOUT);
 
   it("discards a messageType mismatch validated inside the consumer", async () => {
