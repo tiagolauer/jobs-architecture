@@ -280,6 +280,7 @@ const app = buildApp({
   },
   observability: {
     metrics: new PrometheusMetrics({ stateReader: new PostgresPlatformStateReader(database) }),
+    metricsToken: environment.metricsToken,
     readinessChecks: [
       {
         name: "postgres",

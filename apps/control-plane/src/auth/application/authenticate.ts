@@ -1,4 +1,4 @@
-import { createHash, timingSafeEqual } from "node:crypto";
+import { isSameSecret, readBearerToken } from "../../shared/http/bearer-token.js";
 
 export type Principal =
   | Readonly<{ kind: "admin" }>
@@ -16,13 +16,6 @@ export type AuthenticateInput = Readonly<{
   findProjectIdByApiKey: (apiKey: string) => Promise<string | undefined>;
 }>;
 
-const BEARER_PATTERN = /^Bearer ([^\s]+)$/i;
-const HASH_ALGORITHM = "sha256";
-
-const digest = (value: string): Buffer => createHash(HASH_ALGORITHM).update(value).digest();
-
-const isSameSecret = (left: string, right: string): boolean => timingSafeEqual(digest(left), digest(right));
-
 export const authenticate = async ({
   authorizationHeader,
   adminToken,
@@ -32,7 +25,7 @@ export const authenticate = async ({
     return { ok: false, error: "MISSING_CREDENTIALS" };
   }
 
-  const token = BEARER_PATTERN.exec(authorizationHeader)?.[1];
+  const token = readBearerToken(authorizationHeader);
 
   if (!token) {
     return { ok: false, error: "INVALID_CREDENTIALS" };

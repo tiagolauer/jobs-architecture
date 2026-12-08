@@ -1,10 +1,12 @@
 import type { FastifyInstance } from "fastify";
+import { BEARER_CHALLENGE, isSameSecret, readBearerToken } from "../../shared/http/bearer-token.js";
 import { sendError } from "../../shared/http/error-handler.js";
 import { runReadinessChecks, type ReadinessCheck } from "../application/platform-state.js";
 import type { PrometheusMetrics } from "../infrastructure/prometheus-metrics.js";
 
 export type ObservabilityConfig = Readonly<{
   metrics?: PrometheusMetrics;
+  metricsToken?: string;
   readinessChecks?: readonly ReadinessCheck[];
 }>;
 
@@ -12,9 +14,19 @@ const QUIET_ROUTE_LOG_LEVEL = "warn";
 const UNMATCHED_ROUTE = "unmatched";
 const MILLISECONDS_PER_SECOND = 1_000;
 
+const mayReadMetrics = (authorizationHeader: string | undefined, metricsToken: string | undefined): boolean => {
+  if (metricsToken === undefined) {
+    return true;
+  }
+
+  const presented = authorizationHeader === undefined ? undefined : readBearerToken(authorizationHeader);
+
+  return presented !== undefined && isSameSecret(presented, metricsToken);
+};
+
 export const registerObservabilityRoutes = (
   app: FastifyInstance,
-  { metrics, readinessChecks = [] }: ObservabilityConfig,
+  { metrics, metricsToken, readinessChecks = [] }: ObservabilityConfig,
 ): void => {
   app.get("/health/ready", { logLevel: QUIET_ROUTE_LOG_LEVEL }, async (request, reply) => {
     const report = await runReadinessChecks(readinessChecks);
@@ -42,6 +54,12 @@ export const registerObservabilityRoutes = (
   });
 
   app.get("/metrics", { logLevel: QUIET_ROUTE_LOG_LEVEL }, async (request, reply) => {
+    if (!mayReadMetrics(request.headers.authorization, metricsToken)) {
+      reply.header("www-authenticate", BEARER_CHALLENGE);
+
+      return sendError(request, reply, 401, "UNAUTHORIZED");
+    }
+
     try {
       const rendered = await metrics.render();
 

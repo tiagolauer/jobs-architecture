@@ -12,6 +12,7 @@ import {
 const healthyReader: PlatformStateReader = {
   read: async () => ({
     jobBacklog: [{ projectId: "prj_1", queueName: "emails", status: "pending", count: 5 }],
+    deadLetters: [],
     outboxPendingEvents: 1,
     outboxOldestPendingAgeSeconds: 3,
     workersOnline: 2,
@@ -83,6 +84,37 @@ describe("observability HTTP routes", () => {
       status: "unavailable",
       checks: { postgres: "ok", rabbitmq: "failed" },
     });
+  });
+
+  it("asks for the metrics token when one is configured", async () => {
+    const metricsToken = "test-metrics-token-0123456789abcdef01";
+    const app = buildApp({
+      projectRepository: new InMemoryProjectRepository(),
+      queueRepository: new InMemoryQueueRepository(),
+      jobRepository: new InMemoryJobRepository() as unknown as JobRepository,
+      observability: {
+        metrics: new PrometheusMetrics({ stateReader: healthyReader, collectProcessMetrics: false }),
+        metricsToken,
+      },
+    });
+    apps.push(app);
+
+    const anonymous = await app.inject({ method: "GET", url: "/metrics" });
+    const wrong = await app.inject({ method: "GET", url: "/metrics", headers: { authorization: "Bearer nope" } });
+    const authorized = await app.inject({
+      method: "GET",
+      url: "/metrics",
+      headers: { authorization: `Bearer ${metricsToken}` },
+    });
+    const probe = await app.inject({ method: "GET", url: "/health/ready" });
+
+    expect(anonymous.statusCode).toBe(401);
+    expect(anonymous.headers["www-authenticate"]).toBe("Bearer");
+    expect(anonymous.json()).toMatchObject({ error: { code: "UNAUTHORIZED" } });
+    expect(wrong.statusCode).toBe(401);
+    expect(authorized.statusCode).toBe(200);
+    expect(authorized.body).toContain("runner_workers_online 2");
+    expect(probe.statusCode).toBe(200);
   });
 
   it("does not expose metrics when none are configured", async () => {

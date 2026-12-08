@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import { BEARER_CHALLENGE } from "../../shared/http/bearer-token.js";
 import { sendError } from "../../shared/http/error-handler.js";
 import { authenticate, canAccess } from "../application/authenticate.js";
 
@@ -8,7 +9,6 @@ export type AuthConfig = Readonly<{
 }>;
 
 const PROTECTED_PATH_PREFIX = "/api/";
-const BEARER_CHALLENGE = "Bearer";
 
 type RouteParams = Readonly<{ projectId?: string }>;
 

@@ -44,6 +44,18 @@ describe("loadEnvironment", () => {
     });
   });
 
+  it("leaves the metrics endpoint open unless a token is set", () => {
+    const metricsToken = "test-metrics-token-0123456789abcdef01";
+
+    expect(loadEnvironment(required)).toMatchObject({ ok: true, environment: { metricsToken: undefined } });
+    expect(loadEnvironment({ ...required, METRICS_TOKEN: ` ${metricsToken} ` }))
+      .toMatchObject({ ok: true, environment: { metricsToken } });
+    expect(loadEnvironment({ ...required, METRICS_TOKEN: "short" })).toEqual({
+      ok: false,
+      errors: ["METRICS_TOKEN must have at least 32 characters when set"],
+    });
+  });
+
   it("reports every invalid variable at once", () => {
     expect(loadEnvironment({
       RABBITMQ_URL: " ",

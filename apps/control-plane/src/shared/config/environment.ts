@@ -6,6 +6,7 @@ export type Environment = Readonly<{
   dispatchRedeliverySeconds: number;
   shutdownTimeoutMs: number;
   adminToken: string;
+  metricsToken: string | undefined;
   logLevel: LogLevel;
 }>;
 
@@ -42,6 +43,7 @@ const SHUTDOWN_TIMEOUT_MS_RULE: IntegerRule = {
 };
 const DEFAULT_LOG_LEVEL: LogLevel = "info";
 const MINIMUM_ADMIN_TOKEN_LENGTH = 32;
+const MINIMUM_METRICS_TOKEN_LENGTH = 32;
 const INTEGER_PATTERN = /^\d+$/;
 
 const readRequired = (source: EnvironmentSource, name: string, errors: string[]): string => {
@@ -82,6 +84,20 @@ const readAdminToken = (source: EnvironmentSource, errors: string[]): string => 
   return token;
 };
 
+const readMetricsToken = (source: EnvironmentSource, errors: string[]): string | undefined => {
+  const token = source.METRICS_TOKEN?.trim() ?? "";
+
+  if (token.length === 0) {
+    return undefined;
+  }
+
+  if (token.length < MINIMUM_METRICS_TOKEN_LENGTH) {
+    errors.push(`METRICS_TOKEN must have at least ${MINIMUM_METRICS_TOKEN_LENGTH} characters when set`);
+  }
+
+  return token;
+};
+
 const isLogLevel = (value: string): value is LogLevel => LOG_LEVELS.some((level) => level === value);
 
 const readLogLevel = (source: EnvironmentSource, errors: string[]): LogLevel => {
@@ -110,6 +126,7 @@ export const loadEnvironment = (source: EnvironmentSource): LoadEnvironmentResul
     dispatchRedeliverySeconds: readInteger(source, DISPATCH_REDELIVERY_SECONDS_RULE, errors),
     shutdownTimeoutMs: readInteger(source, SHUTDOWN_TIMEOUT_MS_RULE, errors),
     adminToken: readAdminToken(source, errors),
+    metricsToken: readMetricsToken(source, errors),
     logLevel: readLogLevel(source, errors),
   };
 
