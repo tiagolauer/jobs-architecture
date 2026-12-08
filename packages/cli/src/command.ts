@@ -8,19 +8,77 @@ export type JsonValue = boolean | null | number | string | readonly JsonValue[] 
 
 export type Command =
   | Readonly<{ kind: "create-project"; name: string }>
-  | Readonly<{ kind: "create-queue"; name: string; projectId: string }>
-  | Readonly<{ kind: "submit-job"; type: string; projectId: string; queue: string; data: JsonValue }>
-  | Readonly<{ kind: "get-job"; jobId: string; projectId: string }>;
-
-type OptionName = "project" | "queue" | "data";
+  | Readonly<{ kind: "list-projects" }>
+  | Readonly<{ kind: "rotate-project-key"; projectId: string }>
+  | Readonly<{
+    kind: "create-queue";
+    name: string;
+    projectId: string;
+    concurrency?: number;
+    maxAttempts?: number;
+    timeoutMs?: number;
+  }>
+  | Readonly<{ kind: "list-queues"; projectId: string }>
+  | Readonly<{ kind: "pause-queue"; queueId: string; projectId: string }>
+  | Readonly<{ kind: "resume-queue"; queueId: string; projectId: string }>
+  | Readonly<{
+    kind: "submit-job";
+    type: string;
+    projectId: string;
+    queue: string;
+    data: JsonValue;
+    scheduledAt?: string;
+    idempotencyKey?: string;
+  }>
+  | Readonly<{ kind: "get-job"; jobId: string; projectId: string }>
+  | Readonly<{
+    kind: "list-jobs";
+    projectId: string;
+    status?: string;
+    queue?: string;
+    limit?: number;
+    cursor?: string;
+  }>
+  | Readonly<{ kind: "cancel-job"; jobId: string; projectId: string }>
+  | Readonly<{ kind: "list-workers"; projectId: string; status?: string }>
+  | Readonly<{ kind: "drain-worker"; workerId: string; projectId: string }>;
 
 const options = {
   project: { type: "string" },
   queue: { type: "string" },
   data: { type: "string" },
+  at: { type: "string" },
+  "idempotency-key": { type: "string" },
+  status: { type: "string" },
+  limit: { type: "string" },
+  cursor: { type: "string" },
+  concurrency: { type: "string" },
+  "max-attempts": { type: "string" },
+  "timeout-ms": { type: "string" },
 } as const;
 
-const commandUsage = "Usage: runner projects create <name> | runner queues create <name> --project <projectId> | runner jobs submit <type> --project <projectId> --queue <name> --data '<json>' | runner jobs get <jobId> --project <projectId>";
+type OptionName = keyof typeof options;
+type OptionValues = Readonly<Partial<Record<OptionName, string>>>;
+type CommandBuilder = (positionals: readonly string[], values: OptionValues) => Command;
+
+export const commandUsage = [
+  "Usage:",
+  "  runner projects create <name>",
+  "  runner projects list",
+  "  runner projects rotate-key <projectId>",
+  "  runner queues create <name> --project <projectId> [--concurrency <n>] [--max-attempts <n>] [--timeout-ms <n>]",
+  "  runner queues list --project <projectId>",
+  "  runner queues pause|resume <queueId> --project <projectId>",
+  "  runner jobs submit <type> --project <projectId> --queue <name> --data '<json>' [--at <iso-date>] [--idempotency-key <key>]",
+  "  runner jobs get|cancel <jobId> --project <projectId>",
+  "  runner jobs list --project <projectId> [--status <status>] [--queue <name>] [--limit <n>] [--cursor <cursor>]",
+  "  runner workers list --project <projectId> [--status online|offline]",
+  "  runner workers drain <workerId> --project <projectId>",
+  "",
+  "Environment: RUNNER_API_URL, RUNNER_ADMIN_TOKEN, RUNNER_API_KEY",
+].join("\n");
+
+const POSITIVE_INTEGER_PATTERN = /^[1-9]\d*$/;
 
 const fail = (message: string): never => {
   throw new Error(`${message}\n${commandUsage}`);
@@ -42,13 +100,45 @@ const isJsonValue = (value: unknown): value is JsonValue => {
   return Object.values(value).every(isJsonValue);
 };
 
-const parseOptions = (args: readonly string[]) => parseArgs({ args: [...args], options, strict: true, allowPositionals: true });
+const requiredOption = (values: OptionValues, name: OptionName): string => {
+  const value = values[name];
 
-const requiredOption = (value: string | boolean | undefined, name: OptionName): string =>
-  typeof value === "string" && value.length > 0 ? value : fail(`Missing --${name}`);
+  return value !== undefined && value.length > 0 ? value : fail(`Missing --${name}`);
+};
 
-const requiredPositional = (positionals: readonly string[], name: string): string =>
-  positionals.length === 1 && positionals[0].length > 0 ? positionals[0] : fail(`Expected ${name}`);
+const optionalPositiveInteger = (values: OptionValues, name: OptionName): number | undefined => {
+  const value = values[name];
+
+  if (value === undefined) {
+    return undefined;
+  }
+
+  return POSITIVE_INTEGER_PATTERN.test(value) ? Number(value) : fail(`--${name} must be a positive integer`);
+};
+
+const optionalDate = (values: OptionValues, name: OptionName): string | undefined => {
+  const value = values[name];
+
+  if (value === undefined) {
+    return undefined;
+  }
+
+  const timestamp = Date.parse(value);
+
+  return Number.isNaN(timestamp) ? fail(`--${name} must be an ISO 8601 date`) : new Date(timestamp).toISOString();
+};
+
+const requiredPositional = (positionals: readonly string[], name: string): string => {
+  const [value, ...rest] = positionals;
+
+  return value !== undefined && value.length > 0 && rest.length === 0 ? value : fail(`Expected ${name}`);
+};
+
+const noPositionals = (positionals: readonly string[]): void => {
+  if (positionals.length > 0) {
+    fail(`Unexpected argument ${positionals[0]}`);
+  }
+};
 
 const parseData = (value: string): JsonValue => {
   let data: unknown;
@@ -62,39 +152,98 @@ const parseData = (value: string): JsonValue => {
   return isJsonValue(data) ? data : fail("Invalid --data JSON");
 };
 
+const builders: Readonly<Record<string, CommandBuilder>> = {
+  "projects create": (positionals) => ({
+    kind: "create-project",
+    name: requiredPositional(positionals, "a project name"),
+  }),
+  "projects list": (positionals) => {
+    noPositionals(positionals);
+
+    return { kind: "list-projects" };
+  },
+  "projects rotate-key": (positionals) => ({
+    kind: "rotate-project-key",
+    projectId: requiredPositional(positionals, "a project ID"),
+  }),
+  "queues create": (positionals, values) => ({
+    kind: "create-queue",
+    name: requiredPositional(positionals, "a queue name"),
+    projectId: requiredOption(values, "project"),
+    concurrency: optionalPositiveInteger(values, "concurrency"),
+    maxAttempts: optionalPositiveInteger(values, "max-attempts"),
+    timeoutMs: optionalPositiveInteger(values, "timeout-ms"),
+  }),
+  "queues list": (positionals, values) => {
+    noPositionals(positionals);
+
+    return { kind: "list-queues", projectId: requiredOption(values, "project") };
+  },
+  "queues pause": (positionals, values) => ({
+    kind: "pause-queue",
+    queueId: requiredPositional(positionals, "a queue ID"),
+    projectId: requiredOption(values, "project"),
+  }),
+  "queues resume": (positionals, values) => ({
+    kind: "resume-queue",
+    queueId: requiredPositional(positionals, "a queue ID"),
+    projectId: requiredOption(values, "project"),
+  }),
+  "jobs submit": (positionals, values) => ({
+    kind: "submit-job",
+    type: requiredPositional(positionals, "a job type"),
+    projectId: requiredOption(values, "project"),
+    queue: requiredOption(values, "queue"),
+    data: parseData(requiredOption(values, "data")),
+    scheduledAt: optionalDate(values, "at"),
+    idempotencyKey: values["idempotency-key"],
+  }),
+  "jobs get": (positionals, values) => ({
+    kind: "get-job",
+    jobId: requiredPositional(positionals, "a job ID"),
+    projectId: requiredOption(values, "project"),
+  }),
+  "jobs list": (positionals, values) => {
+    noPositionals(positionals);
+
+    return {
+      kind: "list-jobs",
+      projectId: requiredOption(values, "project"),
+      status: values.status,
+      queue: values.queue,
+      limit: optionalPositiveInteger(values, "limit"),
+      cursor: values.cursor,
+    };
+  },
+  "jobs cancel": (positionals, values) => ({
+    kind: "cancel-job",
+    jobId: requiredPositional(positionals, "a job ID"),
+    projectId: requiredOption(values, "project"),
+  }),
+  "workers list": (positionals, values) => {
+    noPositionals(positionals);
+
+    return { kind: "list-workers", projectId: requiredOption(values, "project"), status: values.status };
+  },
+  "workers drain": (positionals, values) => ({
+    kind: "drain-worker",
+    workerId: requiredPositional(positionals, "a worker ID"),
+    projectId: requiredOption(values, "project"),
+  }),
+};
+
+const withoutUndefined = (command: Command): Command =>
+  Object.fromEntries(Object.entries(command).filter(([, value]) => value !== undefined)) as Command;
+
 export const parseCommand = (args: readonly string[]): Command => {
   const [resource, action, ...commandArgs] = args;
-  const { values, positionals } = parseOptions(commandArgs);
+  const builder = builders[`${resource} ${action}`];
 
-  if (resource === "projects" && action === "create") {
-    return { kind: "create-project", name: requiredPositional(positionals, "a project name") };
+  if (!builder) {
+    return fail("Unsupported command");
   }
 
-  if (resource === "queues" && action === "create") {
-    return {
-      kind: "create-queue",
-      name: requiredPositional(positionals, "a queue name"),
-      projectId: requiredOption(values.project, "project"),
-    };
-  }
+  const { values, positionals } = parseArgs({ args: [...commandArgs], options, strict: true, allowPositionals: true });
 
-  if (resource === "jobs" && action === "submit") {
-    return {
-      kind: "submit-job",
-      type: requiredPositional(positionals, "a job type"),
-      projectId: requiredOption(values.project, "project"),
-      queue: requiredOption(values.queue, "queue"),
-      data: parseData(requiredOption(values.data, "data")),
-    };
-  }
-
-  if (resource === "jobs" && action === "get") {
-    return {
-      kind: "get-job",
-      jobId: requiredPositional(positionals, "a job ID"),
-      projectId: requiredOption(values.project, "project"),
-    };
-  }
-
-  return fail("Unsupported command");
+  return withoutUndefined(builder(positionals, values));
 };

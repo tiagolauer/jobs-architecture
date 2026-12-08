@@ -1,4 +1,4 @@
-import type { Execution, JobDetails } from "./control-plane-client.js";
+import type { Execution, JobDetails } from "./control-plane-client.ts";
 
 const EMPTY_VALUE = "-";
 
