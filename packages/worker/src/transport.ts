@@ -10,6 +10,7 @@ import {
 export const EXECUTIONS_EXCHANGE = "runner.executions";
 const EXCHANGE_TYPE = "topic";
 const DEFAULT_CONFIRM_TIMEOUT_MS = 10_000;
+const UNLIMITED_PREFETCH = 0;
 
 export type RabbitMqWorkerTransportConfig = Readonly<{
   url: string;
@@ -78,6 +79,7 @@ export class RabbitMqWorkerTransport implements WorkerTransport {
     const { channel } = activeConnection;
     await channel.assertQueue(subscription.queueName, subscription.queueOptions ?? { durable: true });
     await channel.bindQueue(subscription.queueName, EXECUTIONS_EXCHANGE, subscription.routingKey);
+    await channel.prefetch(subscription.prefetch ?? UNLIMITED_PREFETCH);
     const { consumerTag } = await channel.consume(subscription.queueName, (message) => {
       void this.consume(message, subscription, activeConnection);
     });

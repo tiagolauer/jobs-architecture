@@ -26,6 +26,9 @@ export type CreateQueueInput = Readonly<{
   enabled: boolean;
 }>;
 
+export const hasQueueCapacity = (queue: Pick<Queue, "concurrency">, slotHoldingJobs: number): boolean =>
+  slotHoldingJobs < queue.concurrency;
+
 export const createQueue = ({
   projectId,
   name,

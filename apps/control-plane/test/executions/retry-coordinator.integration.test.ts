@@ -236,6 +236,8 @@ describeDocker("RetryCoordinator", () => {
     const coordinator = new RetryCoordinator({
       jobRepository: {
         save: (persistedJob, transaction) => jobRepository.save(persistedJob, transaction),
+        countSlotHoldingByQueue: (queueId, transaction) =>
+          jobRepository.countSlotHoldingByQueue(queueId, transaction),
         claimDueRetry: async (now, transaction) => {
           const dueJob = await jobRepository.claimDueRetry(now, transaction);
 

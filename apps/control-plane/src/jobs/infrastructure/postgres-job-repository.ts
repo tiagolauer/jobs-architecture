@@ -1,7 +1,7 @@
 import type { PoolClient } from "pg";
 import type { Database, DatabaseSession } from "../../shared/database/types.js";
 import type { Job, JobOptions, JsonValue } from "../domain/job.js";
-import type { JobStatus } from "../domain/job-status.js";
+import { SLOT_HOLDING_JOB_STATUSES, type JobStatus } from "../domain/job-status.js";
 import type {
   CreateIdempotentlyResult,
   IdempotencyRecord,
@@ -34,6 +34,14 @@ type PendingQueueCandidateRow = Readonly<{
   project_id: string;
   queue_id: string;
 }>;
+
+const SLOT_HOLDING_STATUS_LIST = SLOT_HOLDING_JOB_STATUSES.map((status) => `'${status}'`).join(", ");
+
+const QUEUE_HAS_CAPACITY_CONDITION = `(
+        SELECT count(*)
+        FROM ${JOBS_TABLE} AS slot_holders
+        WHERE slot_holders.queue_id = queues.id AND slot_holders.status IN (${SLOT_HOLDING_STATUS_LIST})
+      ) < queues.concurrency`;
 
 const toJob = (row: JobRow): Job => ({
   id: row.id,
@@ -166,13 +174,45 @@ export class PostgresJobRepository implements JobRepository {
     return rows[0] ? toJob(rows[0]) : undefined;
   }
 
+  async countSlotHoldingByQueue(queueId: string, database: DatabaseSession): Promise<number> {
+    const { rows } = await database.query<Readonly<{ slot_holders: string }>>(
+      `SELECT count(*) AS slot_holders
+      FROM ${JOBS_TABLE}
+      WHERE queue_id = $1 AND status IN (${SLOT_HOLDING_STATUS_LIST})`,
+      [queueId],
+    );
+
+    return Number(rows[0]?.slot_holders ?? 0);
+  }
+
+  async hasPendingAhead(
+    job: Pick<Job, "id" | "queueId" | "createdAt">,
+    database: DatabaseSession,
+  ): Promise<boolean> {
+    const { rowCount } = await database.query(
+      `SELECT 1
+      FROM ${JOBS_TABLE}
+      WHERE queue_id = $1 AND status = 'pending' AND (created_at, id) < ($2::timestamptz, $3)
+      LIMIT 1`,
+      [job.queueId, job.createdAt, job.id],
+    );
+
+    return (rowCount ?? 0) > 0;
+  }
+
   async findPendingQueueCandidate(database: DatabaseSession): Promise<PendingQueueCandidate | undefined> {
     const { rows } = await database.query<PendingQueueCandidateRow>(
-      `SELECT jobs.project_id, jobs.queue_id
-      FROM ${JOBS_TABLE} AS jobs
-      JOIN ${QUEUES_TABLE} AS queues ON queues.id = jobs.queue_id
-      WHERE jobs.status = 'pending' AND queues.status = 'ACTIVE'
-      ORDER BY jobs.created_at, jobs.id
+      `SELECT oldest_pending.project_id, oldest_pending.queue_id
+      FROM ${QUEUES_TABLE} AS queues
+      CROSS JOIN LATERAL (
+        SELECT jobs.project_id, jobs.queue_id, jobs.created_at, jobs.id
+        FROM ${JOBS_TABLE} AS jobs
+        WHERE jobs.queue_id = queues.id AND jobs.status = 'pending'
+        ORDER BY jobs.created_at, jobs.id
+        LIMIT 1
+      ) AS oldest_pending
+      WHERE queues.status = 'ACTIVE' AND ${QUEUE_HAS_CAPACITY_CONDITION}
+      ORDER BY oldest_pending.created_at, oldest_pending.id
       LIMIT 1`,
     );
 
@@ -203,6 +243,7 @@ export class PostgresJobRepository implements JobRepository {
       FROM ${JOBS_TABLE} AS jobs
       JOIN ${QUEUES_TABLE} AS queues ON queues.id = jobs.queue_id
       WHERE jobs.status = 'retrying' AND jobs.next_attempt_at <= $1 AND queues.status = 'ACTIVE'
+        AND ${QUEUE_HAS_CAPACITY_CONDITION}
       ORDER BY jobs.next_attempt_at, jobs.id
       FOR UPDATE OF jobs SKIP LOCKED
       LIMIT 1`,

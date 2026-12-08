@@ -1,0 +1,60 @@
+import { projectsMigration } from "./projects/infrastructure/projects-migration.js";
+import { queuesMigration } from "./queues/infrastructure/queues-migration.js";
+import { queueStatusMigration } from "./queues/infrastructure/queue-status-migration.js";
+import { jobsMigration } from "./jobs/infrastructure/jobs-migration.js";
+import { scheduledJobsDueIndexMigration } from "./scheduling/infrastructure/scheduled-jobs-due-index-migration.js";
+import { pendingJobsActiveIndexMigration } from "./scheduling/infrastructure/pending-jobs-active-index-migration.js";
+import { pendingJobsQueueClaimIndexMigration } from "./scheduling/infrastructure/pending-jobs-queue-claim-index-migration.js";
+import { idempotencyMigration } from "./jobs/infrastructure/idempotency-migration.js";
+import { executionsMigration } from "./executions/infrastructure/executions-migration.js";
+import { executionStartedAtMigration } from "./executions/infrastructure/execution-started-at-migration.js";
+import { executionCompletionMigration } from "./executions/infrastructure/execution-completion-migration.js";
+import { executionFailureMigration } from "./executions/infrastructure/execution-failure-migration.js";
+import { executionReliabilityMigration } from "./executions/infrastructure/execution-reliability-migration.js";
+import { executionCancellationMigration } from "./executions/infrastructure/execution-cancellation-migration.js";
+import { executionCancellationValidationMigration } from "./executions/infrastructure/execution-cancellation-validation-migration.js";
+import { executionTimeoutMigration } from "./executions/infrastructure/execution-timeout-migration.js";
+import { executionTimeoutValidationMigration } from "./executions/infrastructure/execution-timeout-validation-migration.js";
+import { workersMigration } from "./workers/infrastructure/workers-migration.js";
+import { eventsOutboxMigration } from "./shared/outbox/infrastructure/events-outbox-migration.js";
+import { messagingInboxMigration } from "./shared/inbox/messaging-inbox-migration.js";
+import { jobRetryLifecycleMigration } from "./jobs/infrastructure/job-retry-lifecycle-migration.js";
+import { executionAttemptsMigration } from "./executions/infrastructure/execution-attempts-migration.js";
+import { workerHeartbeatMigration } from "./workers/infrastructure/worker-heartbeat-migration.js";
+import { jobEventsMigration } from "./jobs/infrastructure/job-events-migration.js";
+import { jobEventTerminalConflictMigration } from "./jobs/infrastructure/job-event-terminal-conflict-migration.js";
+import { jobEventTerminalConflictValidationMigration } from "./jobs/infrastructure/job-event-terminal-conflict-validation-migration.js";
+import { jobCancellationMigration } from "./jobs/infrastructure/job-cancellation-migration.js";
+import { jobCancellationValidationMigration } from "./jobs/infrastructure/job-cancellation-validation-migration.js";
+import type { Migration } from "./shared/database/types.js";
+
+export const controlPlaneMigrations: readonly Migration[] = [
+  projectsMigration,
+  queuesMigration,
+  queueStatusMigration,
+  jobsMigration,
+  scheduledJobsDueIndexMigration,
+  pendingJobsActiveIndexMigration,
+  pendingJobsQueueClaimIndexMigration,
+  idempotencyMigration,
+  executionsMigration,
+  executionStartedAtMigration,
+  executionCompletionMigration,
+  executionFailureMigration,
+  executionReliabilityMigration,
+  workersMigration,
+  workerHeartbeatMigration,
+  eventsOutboxMigration,
+  messagingInboxMigration,
+  jobRetryLifecycleMigration,
+  jobCancellationMigration,
+  jobCancellationValidationMigration,
+  executionCancellationMigration,
+  executionCancellationValidationMigration,
+  executionAttemptsMigration,
+  jobEventsMigration,
+  jobEventTerminalConflictMigration,
+  jobEventTerminalConflictValidationMigration,
+  executionTimeoutMigration,
+  executionTimeoutValidationMigration,
+];

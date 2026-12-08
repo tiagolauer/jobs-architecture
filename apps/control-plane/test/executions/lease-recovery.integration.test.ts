@@ -110,7 +110,7 @@ describeDocker("execution lease recovery", () => {
     const queue = createQueue({
       projectId: project.id,
       name: "default",
-      concurrency: 1,
+      concurrency: 10,
       maxAttempts,
       timeoutMs: 1_000,
       retryPolicy: { strategy: "fixed", baseDelayMs: 0 },

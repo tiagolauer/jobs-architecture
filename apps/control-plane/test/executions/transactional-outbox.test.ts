@@ -113,7 +113,7 @@ describeDocker("transactional dispatch", () => {
     const queue = createQueue({
       projectId: project.id,
       name: "emails",
-      concurrency: 1,
+      concurrency: 10,
       maxAttempts: 1,
       timeoutMs: 1,
       retryPolicy: { strategy: "fixed", baseDelayMs: 0 },
@@ -151,7 +151,7 @@ describeDocker("transactional dispatch", () => {
     const queue = createQueue({
       projectId: project.id,
       name: "emails",
-      concurrency: 1,
+      concurrency: 10,
       maxAttempts: 1,
       timeoutMs: 1,
       retryPolicy: { strategy: "fixed", baseDelayMs: 0 },
@@ -223,7 +223,7 @@ describeDocker("transactional dispatch", () => {
     const queue = createQueue({
       projectId: project.id,
       name: "default",
-      concurrency: 1,
+      concurrency: 10,
       maxAttempts: 1,
       timeoutMs: 1,
       retryPolicy: { strategy: "fixed", baseDelayMs: 0 },
@@ -285,7 +285,7 @@ describeDocker("transactional dispatch", () => {
     const queue = createQueue({
       projectId: project.id,
       name: "default",
-      concurrency: 1,
+      concurrency: 10,
       maxAttempts: 1,
       timeoutMs: 1,
       retryPolicy: { strategy: "fixed", baseDelayMs: 0 },
@@ -362,7 +362,7 @@ describeDocker("transactional dispatch", () => {
     const queue = createQueue({
       projectId: project.id,
       name: "default",
-      concurrency: 1,
+      concurrency: 10,
       maxAttempts: 1,
       timeoutMs: 1,
       retryPolicy: { strategy: "fixed", baseDelayMs: 0 },
@@ -395,7 +395,7 @@ describeDocker("transactional dispatch", () => {
     const queue = createQueue({
       projectId: project.id,
       name: "emails",
-      concurrency: 1,
+      concurrency: 10,
       maxAttempts: 1,
       timeoutMs: 1,
       retryPolicy: { strategy: "fixed", baseDelayMs: 0 },
@@ -450,7 +450,7 @@ describeDocker("transactional dispatch", () => {
     const queue = createQueue({
       projectId: project.id,
       name: "emails",
-      concurrency: 1,
+      concurrency: 10,
       maxAttempts: 1,
       timeoutMs: 1,
       retryPolicy: { strategy: "fixed", baseDelayMs: 0 },

@@ -91,7 +91,7 @@ describeDocker("Control Plane foundation (requires Docker: PostgreSQL)", () => {
       url: `/api/v1/projects/${project.id}/queues`,
       payload: {
         name: "emails",
-        concurrency: 1,
+        concurrency: 10,
         maxAttempts: 3,
         timeoutMs: 30_000,
         retryPolicy: { strategy: "fixed", baseDelayMs: 0 },

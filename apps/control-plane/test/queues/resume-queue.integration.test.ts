@@ -103,7 +103,7 @@ describeDocker("queue resume", () => {
     const queue = createQueue({
       projectId: project.id,
       name: "default",
-      concurrency: 1,
+      concurrency: 10,
       maxAttempts: 3,
       timeoutMs: 30_000,
       retryPolicy: { strategy: "fixed", baseDelayMs: 0 },
@@ -337,6 +337,8 @@ describeDocker("queue resume", () => {
       claimPendingForActiveQueue: (queueId, session) =>
         jobRepository.claimPendingForActiveQueue(queueId, session),
       claimDueRetry: (now, session) => jobRepository.claimDueRetry(now, session),
+      countSlotHoldingByQueue: (queueId, session) => jobRepository.countSlotHoldingByQueue(queueId, session),
+      hasPendingAhead: (job, session) => jobRepository.hasPendingAhead(job, session),
     };
     const coordinator = createExecutionCoordinator({
       queueRepository,

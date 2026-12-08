@@ -9,14 +9,14 @@ import type { OutboxRepository } from "../../shared/outbox/application/outbox-re
 import type { OutboxService } from "../../shared/outbox/application/outbox-service.js";
 import { promoteDueScheduledJob } from "../domain/scheduling-policy.js";
 import { QueueStatus } from "../../queues/domain/queue-status.js";
-import type { Queue } from "../../queues/domain/queue.js";
+import { hasQueueCapacity, type Queue } from "../../queues/domain/queue.js";
 
 const DEFAULT_POLL_INTERVAL_MS = 1_000;
 const DEFAULT_BATCH_SIZE = 100;
 
 type SchedulerJobRepository = Pick<
   JobRepository,
-  "claimPendingForActiveQueue" | "findPendingQueueCandidate" | "transitionStatus"
+  "claimPendingForActiveQueue" | "countSlotHoldingByQueue" | "findPendingQueueCandidate" | "transitionStatus"
 > & Readonly<{
   claimDueScheduled: (now: string, database: DatabaseSession) => Promise<Job | undefined>;
 }>;
@@ -67,7 +67,7 @@ export class SchedulerCoordinator {
 
     const queue = await this.getActiveQueue(candidate, database);
 
-    if (!queue) {
+    if (!queue || !await this.hasCapacity(queue, database)) {
       return false;
     }
 
@@ -85,9 +85,31 @@ export class SchedulerCoordinator {
 
     const queue = await this.getActiveQueue(claimedJob, database);
 
-    return queue
-      ? this.persistDispatch(claimedJob, promoteDueScheduledJob(claimedJob, now), queue, database)
-      : false;
+    if (!queue) {
+      return false;
+    }
+
+    const dueJob = promoteDueScheduledJob(claimedJob, now);
+
+    return await this.hasCapacity(queue, database)
+      ? this.persistDispatch(claimedJob, dueJob, queue, database)
+      : this.parkAsPending(claimedJob, dueJob, database);
+  }
+
+  private async hasCapacity(queue: Queue, database: DatabaseSession): Promise<boolean> {
+    return hasQueueCapacity(queue, await this.input.jobRepository.countSlotHoldingByQueue(queue.id, database));
+  }
+
+  private async parkAsPending(claimedJob: Job, dueJob: Job, database: DatabaseSession): Promise<boolean> {
+    const pendingJob = await this.input.jobRepository.transitionStatus(
+      claimedJob.projectId,
+      claimedJob.id,
+      [claimedJob.status],
+      dueJob.status,
+      database,
+    );
+
+    return pendingJob !== undefined;
   }
 
   private async getActiveQueue(job: Pick<Job, "projectId" | "queueId">, database: DatabaseSession): Promise<Queue | undefined> {

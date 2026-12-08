@@ -430,7 +430,7 @@ export const createProjectAndQueue = async (
     url: `/api/v1/projects/${projectId}/queues`,
     payload: {
       name: "default",
-      concurrency: 1,
+      concurrency: 10,
       maxAttempts,
       timeoutMs: 30_000,
       retryPolicy: { strategy: "fixed", baseDelayMs: 0 },

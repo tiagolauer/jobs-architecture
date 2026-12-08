@@ -1,0 +1,269 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createTestPostgres, isDockerAvailable } from "@jobs-architecture/testing";
+import { dispatchJob } from "../../src/executions/application/dispatch-job.js";
+import { RetryCoordinator } from "../../src/executions/application/retry-coordinator.js";
+import { createExecution } from "../../src/executions/domain/execution.js";
+import { ExecutionStatus } from "../../src/executions/domain/execution-status.js";
+import { PostgresExecutionRepository } from "../../src/executions/infrastructure/postgres-execution-repository.js";
+import { createJob, type Job } from "../../src/jobs/domain/job.js";
+import { JobStatus, type JobStatus as JobStatusValue } from "../../src/jobs/domain/job-status.js";
+import { PostgresJobEventRepository } from "../../src/jobs/infrastructure/postgres-job-event-repository.js";
+import { PostgresJobRepository } from "../../src/jobs/infrastructure/postgres-job-repository.js";
+import { controlPlaneMigrations } from "../../src/migrations.js";
+import { createProject } from "../../src/projects/domain/project.js";
+import { PostgresProjectRepository } from "../../src/projects/infrastructure/postgres-project-repository.js";
+import { createQueueLookup } from "../../src/queues/application/queue-lookup.js";
+import { createQueue, type Queue } from "../../src/queues/domain/queue.js";
+import { PostgresQueueRepository } from "../../src/queues/infrastructure/postgres-queue-repository.js";
+import { SchedulerCoordinator } from "../../src/scheduling/application/scheduler-coordinator.js";
+import { createDatabase } from "../../src/shared/database/factory.js";
+import { migrate } from "../../src/shared/database/migrate.js";
+import type { Database } from "../../src/shared/database/types.js";
+import { PostgresOutboxRepository } from "../../src/shared/outbox/infrastructure/postgres-outbox-repository.js";
+import { PostgresOutboxService } from "../../src/shared/outbox/infrastructure/postgres-outbox-service.js";
+
+const TEST_TIMEOUT = 120_000;
+const NOW = new Date("2031-01-01T12:00:00.000Z");
+const describeDocker = isDockerAvailable() ? describe : describe.skip;
+
+describeDocker("queue concurrency limit", () => {
+  let database: Database | undefined;
+  let postgres: Awaited<ReturnType<typeof createTestPostgres>> | undefined;
+  let projectRepository: PostgresProjectRepository;
+  let queueRepository: PostgresQueueRepository;
+  let jobRepository: PostgresJobRepository;
+  let executionRepository: PostgresExecutionRepository;
+  let jobEventRepository: PostgresJobEventRepository;
+  let outboxRepository: PostgresOutboxRepository;
+  let outboxService: PostgresOutboxService;
+  let sequence = 0;
+
+  beforeAll(async () => {
+    postgres = await createTestPostgres();
+    database = createDatabase({ connectionString: postgres.connectionString });
+    await migrate(database, controlPlaneMigrations);
+    projectRepository = new PostgresProjectRepository(database);
+    queueRepository = new PostgresQueueRepository(database);
+    jobRepository = new PostgresJobRepository(database);
+    executionRepository = new PostgresExecutionRepository(database);
+    jobEventRepository = new PostgresJobEventRepository(database);
+    outboxRepository = new PostgresOutboxRepository(database);
+    outboxService = new PostgresOutboxService(database);
+  }, TEST_TIMEOUT);
+
+  afterAll(async () => {
+    await database?.end();
+    await postgres?.stop();
+  }, TEST_TIMEOUT);
+
+  const createScenarioQueue = async (concurrency: number): Promise<Queue> => {
+    sequence += 1;
+    const project = createProject({ slug: `concurrency-${sequence}` });
+    const queue = createQueue({
+      projectId: project.id,
+      name: "default",
+      concurrency,
+      maxAttempts: 3,
+      timeoutMs: 1_000,
+      retryPolicy: { strategy: "fixed", baseDelayMs: 0 },
+      enabled: true,
+    });
+    await projectRepository.create(project);
+    await queueRepository.create(queue);
+
+    return queue;
+  };
+
+  const createStoredJob = async (
+    queue: Queue,
+    overrides: Partial<Pick<Job, "status" | "scheduledAt" | "nextAttemptAt">> = {},
+  ): Promise<Job> => {
+    sequence += 1;
+    const job: Job = {
+      ...createJob({ projectId: queue.projectId, queueId: queue.id, type: "demo.echo", payload: { sequence } }),
+      createdAt: new Date(NOW.getTime() + sequence).toISOString(),
+      ...overrides,
+    };
+    await jobRepository.create(job);
+
+    return job;
+  };
+
+  const dispatch = (job: Job) => dispatchJob({
+    job,
+    queueRepository,
+    jobRepository,
+    executionRepository,
+    jobEventRepository,
+    outboxRepository,
+    outboxService,
+  });
+
+  const createScheduler = (): SchedulerCoordinator => new SchedulerCoordinator({
+    jobRepository,
+    queueLookup: createQueueLookup(queueRepository),
+    executionRepository,
+    jobEventRepository,
+    outboxRepository,
+    outboxService,
+  });
+
+  const createRetryCoordinator = (): RetryCoordinator => new RetryCoordinator({
+    jobRepository,
+    queueLookup: createQueueLookup(queueRepository),
+    executionRepository,
+    jobEventRepository,
+    outboxRepository,
+    outboxService,
+  });
+
+  const drainScheduler = async (): Promise<number> => {
+    const scheduler = createScheduler();
+    let processed = 0;
+
+    for (let attempts = 0; attempts < 50; attempts += 1) {
+      const result = await scheduler.runOnce(NOW);
+
+      if (result === 0) {
+        return processed;
+      }
+
+      processed += result;
+    }
+
+    throw new Error("Scheduler did not settle");
+  };
+
+  const statusOf = async (job: Job): Promise<JobStatusValue | undefined> =>
+    (await jobRepository.findById(job.projectId, job.id))?.status;
+
+  const finish = async (job: Job): Promise<void> => {
+    const current = await jobRepository.findById(job.projectId, job.id);
+
+    if (!current) {
+      throw new Error(`Job not found: ${job.id}`);
+    }
+
+    await jobRepository.save({ ...current, status: JobStatus.SUCCEEDED });
+  };
+
+  it("queues at most the configured number of jobs and leaves the rest pending", async () => {
+    const queue = await createScenarioQueue(2);
+    const jobs = [await createStoredJob(queue), await createStoredJob(queue), await createStoredJob(queue)];
+
+    await expect(dispatch(jobs[0]!)).resolves.toMatchObject({ ok: true });
+    await expect(dispatch(jobs[1]!)).resolves.toMatchObject({ ok: true });
+    await expect(dispatch(jobs[2]!)).resolves.toMatchObject({
+      ok: false,
+      error: "QUEUE_AT_CAPACITY",
+      job: { status: JobStatus.PENDING },
+    });
+    await expect(executionRepository.listByJob(jobs[2]!.id)).resolves.toEqual([]);
+  }, TEST_TIMEOUT);
+
+  it("never exceeds the limit when dispatches race for the last slots", async () => {
+    const queue = await createScenarioQueue(3);
+    const jobs = await Promise.all(Array.from({ length: 12 }, () => createStoredJob(queue)));
+
+    const results = await Promise.all(jobs.map((job) => dispatch(job)));
+    const scheduled = await Promise.all(Array.from({ length: 6 }, () => createScheduler().runOnce(NOW)));
+
+    const statuses = await Promise.all(jobs.map(statusOf));
+    expect(statuses.filter((status) => status === JobStatus.QUEUED)).toHaveLength(3);
+    expect(statuses.filter((status) => status === JobStatus.PENDING)).toHaveLength(9);
+    expect(results.filter((result) => result.ok).length + scheduled.reduce((total, count) => total + count, 0))
+      .toBe(3);
+  }, TEST_TIMEOUT);
+
+  it("releases pending jobs in submission order as slots free up", async () => {
+    const queue = await createScenarioQueue(1);
+    const first = await createStoredJob(queue);
+    const second = await createStoredJob(queue);
+    const third = await createStoredJob(queue);
+
+    await expect(dispatch(first)).resolves.toMatchObject({ ok: true });
+    await expect(drainScheduler()).resolves.toBe(0);
+    await expect(statusOf(second)).resolves.toBe(JobStatus.PENDING);
+
+    await finish(first);
+    await expect(drainScheduler()).resolves.toBe(1);
+    await expect(statusOf(second)).resolves.toBe(JobStatus.QUEUED);
+    await expect(statusOf(third)).resolves.toBe(JobStatus.PENDING);
+
+    await finish(second);
+    await expect(drainScheduler()).resolves.toBe(1);
+    await expect(statusOf(third)).resolves.toBe(JobStatus.QUEUED);
+  }, TEST_TIMEOUT);
+
+  it("defers a new submission behind the pending backlog when a slot is free", async () => {
+    const queue = await createScenarioQueue(2);
+    const older = await createStoredJob(queue);
+    const newer = await createStoredJob(queue);
+
+    await expect(dispatch(newer)).resolves.toMatchObject({ ok: false, error: "QUEUE_BACKLOGGED" });
+    await expect(dispatch(older)).resolves.toMatchObject({ ok: true });
+    await expect(dispatch(newer)).resolves.toMatchObject({ ok: true });
+  }, TEST_TIMEOUT);
+
+  it("keeps dispatching other queues while one queue is saturated", async () => {
+    const saturated = await createScenarioQueue(1);
+    const free = await createScenarioQueue(1);
+    const running = await createStoredJob(saturated);
+    const blocked = await createStoredJob(saturated);
+    const unblocked = await createStoredJob(free);
+    await expect(dispatch(running)).resolves.toMatchObject({ ok: true });
+
+    await expect(drainScheduler()).resolves.toBe(1);
+
+    await expect(statusOf(blocked)).resolves.toBe(JobStatus.PENDING);
+    await expect(statusOf(unblocked)).resolves.toBe(JobStatus.QUEUED);
+  }, TEST_TIMEOUT);
+
+  it("parks a due scheduled job as pending while its queue is saturated", async () => {
+    const queue = await createScenarioQueue(1);
+    const running = await createStoredJob(queue);
+    const due = await createStoredJob(queue, {
+      status: JobStatus.SCHEDULED,
+      scheduledAt: new Date(NOW.getTime() - 60_000),
+    });
+    await expect(dispatch(running)).resolves.toMatchObject({ ok: true });
+
+    await expect(drainScheduler()).resolves.toBe(1);
+    await expect(statusOf(due)).resolves.toBe(JobStatus.PENDING);
+    await expect(executionRepository.listByJob(due.id)).resolves.toEqual([]);
+
+    await finish(running);
+    await expect(drainScheduler()).resolves.toBe(1);
+    await expect(statusOf(due)).resolves.toBe(JobStatus.QUEUED);
+  }, TEST_TIMEOUT);
+
+  it("holds a due retry until a slot frees without starving retries of other queues", async () => {
+    const saturated = await createScenarioQueue(1);
+    const free = await createScenarioQueue(1);
+    const createRetrying = async (queue: Queue): Promise<Job> => {
+      const job = await createStoredJob(queue, { status: JobStatus.RETRYING, nextAttemptAt: NOW.toISOString() });
+      await executionRepository.create({
+        ...createExecution({ jobId: job.id }),
+        status: ExecutionStatus.FAILED,
+        finishedAt: NOW.toISOString(),
+        error: { type: "Error", message: "temporary", retryable: true },
+      });
+
+      return job;
+    };
+    const running = await createStoredJob(saturated);
+    await expect(dispatch(running)).resolves.toMatchObject({ ok: true });
+    const heldRetry = await createRetrying(saturated);
+    const freeRetry = await createRetrying(free);
+
+    await expect(createRetryCoordinator().runOnce(NOW)).resolves.toBe(1);
+    await expect(createRetryCoordinator().runOnce(NOW)).resolves.toBe(0);
+    await expect(statusOf(heldRetry)).resolves.toBe(JobStatus.RETRYING);
+    await expect(statusOf(freeRetry)).resolves.toBe(JobStatus.QUEUED);
+
+    await finish(running);
+    await expect(createRetryCoordinator().runOnce(NOW)).resolves.toBe(1);
+    await expect(statusOf(heldRetry)).resolves.toBe(JobStatus.QUEUED);
+    await expect(executionRepository.listByJob(heldRetry.id)).resolves.toHaveLength(2);
+  }, TEST_TIMEOUT);
+});

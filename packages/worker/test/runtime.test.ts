@@ -956,6 +956,90 @@ describe("worker runtime", () => {
     }
   });
 
+  it("runs at most the configured number of handlers and holds extra deliveries unacknowledged", async () => {
+    const transport = new InMemoryWorkerTransport();
+    const releases: Array<() => void> = [];
+    const started: string[] = [];
+    const worker = createWorker({
+      projectId: "prj_example",
+      name: "email-worker",
+      queues: ["emails"],
+      transport,
+      concurrency: 2,
+    });
+
+    try {
+      worker.handle("email.send", async (_payload, context) => {
+        started.push(context.executionId);
+        await new Promise<void>((resolve) => {
+          releases.push(resolve);
+        });
+        return { delivered: true };
+      });
+      await worker.start();
+      const executionSubscription = transport.subscribed.find(({ routingKey }) => routingKey.includes(".queue."));
+      expect(executionSubscription?.prefetch).toBe(2);
+
+      const deliveries = ["exe_001", "exe_002", "exe_003"].map((executionId) =>
+        transport.deliver({ ...requestedExecution, executionId, jobId: executionId.replace("exe", "job") }));
+      await vi.waitFor(() => expect(started).toEqual(["exe_001", "exe_002"]));
+      expect(transport.acknowledgements).toEqual(["ack", "ack"]);
+      expect(transport.published.filter(({ message }) => message.messageType === "execution.started")).toHaveLength(2);
+
+      releases[0]?.();
+      await vi.waitFor(() => expect(started).toEqual(["exe_001", "exe_002", "exe_003"]));
+      expect(transport.acknowledgements).toEqual(["ack", "ack", "ack"]);
+
+      await vi.waitFor(() => expect(releases).toHaveLength(3));
+      releases.forEach((release) => release());
+      await Promise.all(deliveries);
+      expect(transport.published.filter(({ message }) => message.messageType === "execution.succeeded")).toHaveLength(3);
+    } finally {
+      releases.forEach((release) => release());
+      await worker.shutdown();
+    }
+  });
+
+  it("releases deliveries waiting for a slot without running them when the worker drains", async () => {
+    const transport = new InMemoryWorkerTransport();
+    let releaseActive: (() => void) | undefined;
+    const started: string[] = [];
+    const worker = createWorker({
+      projectId: "prj_example",
+      name: "email-worker",
+      queues: ["emails"],
+      transport,
+      concurrency: 1,
+      gracePeriodMs: 1_000,
+    });
+
+    try {
+      worker.handle("email.send", async (_payload, context) => {
+        started.push(context.executionId);
+        await new Promise<void>((resolve) => {
+          releaseActive = resolve;
+        });
+        return { delivered: true };
+      });
+      await worker.start();
+      const active = transport.deliver(requestedExecution);
+      const waiting = transport.deliver({ ...requestedExecution, executionId: "exe_002", jobId: "job_002" });
+      await vi.waitFor(() => expect(started).toEqual(["exe_001"]));
+
+      const shutdown = worker.shutdown();
+      await waiting;
+      releaseActive?.();
+      await active;
+      await shutdown;
+
+      expect(started).toEqual(["exe_001"]);
+      expect(transport.acknowledgements).toEqual(["ack"]);
+    } finally {
+      releaseActive?.();
+      await worker.shutdown();
+    }
+  });
+
   it("drains remotely without interrupting active work or accepting new executions", async () => {
     vi.useFakeTimers();
     const transport = new InMemoryWorkerTransport();

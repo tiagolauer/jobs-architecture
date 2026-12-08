@@ -14,3 +14,9 @@ export const JobStatus = {
 export type JobStatus = (typeof JobStatus)[keyof typeof JobStatus];
 
 export const JOB_STATUSES = Object.values(JobStatus) as readonly JobStatus[];
+
+export const SLOT_HOLDING_JOB_STATUSES: readonly JobStatus[] = [
+  JobStatus.QUEUED,
+  JobStatus.RUNNING,
+  JobStatus.CANCELLING,
+];

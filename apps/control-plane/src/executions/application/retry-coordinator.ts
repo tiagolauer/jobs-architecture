@@ -6,10 +6,11 @@ import type { OutboxService } from "../../shared/outbox/application/outbox-servi
 import type { ExecutionRepository } from "./execution-repository.js";
 import { prepareExecutionDispatch } from "./dispatch-job.js";
 import { QueueStatus } from "../../queues/domain/queue-status.js";
+import { hasQueueCapacity } from "../../queues/domain/queue.js";
 
 const DEFAULT_POLL_INTERVAL_MS = 1_000;
 
-type RetryJobRepository = Pick<JobRepository, "claimDueRetry" | "save">;
+type RetryJobRepository = Pick<JobRepository, "claimDueRetry" | "countSlotHoldingByQueue" | "save">;
 
 export type RetryCoordinatorInput = Readonly<{
   jobRepository: RetryJobRepository;
@@ -45,6 +46,10 @@ export class RetryCoordinator {
       }
 
       if (queue.status === QueueStatus.PAUSED) {
+        return 0;
+      }
+
+      if (!hasQueueCapacity(queue, await this.input.jobRepository.countSlotHoldingByQueue(queue.id, database))) {
         return 0;
       }
 

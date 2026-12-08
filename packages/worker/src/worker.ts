@@ -8,6 +8,7 @@ export type CreateWorkerInput = Readonly<{
   name: string;
   queues: readonly string[];
   transport?: WorkerTransport;
+  concurrency?: number;
   heartbeatIntervalMs?: number;
   gracePeriodMs?: number;
   reportRetryDelaysMs?: readonly number[];
@@ -27,6 +28,7 @@ export const createWorker = ({
   name,
   queues,
   transport,
+  concurrency,
   heartbeatIntervalMs,
   gracePeriodMs,
   reportRetryDelaysMs,
@@ -40,6 +42,7 @@ export const createWorker = ({
     queues,
     registry,
     transport: transport ?? new RabbitMqWorkerTransport({ url: process.env.RABBITMQ_URL ?? "" }),
+    concurrency,
     heartbeatIntervalMs,
     gracePeriodMs,
     reportRetryDelaysMs,

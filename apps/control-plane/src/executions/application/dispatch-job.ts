@@ -1,4 +1,5 @@
 import type { JobRepository } from "../../jobs/application/job-repository.js";
+import type { DatabaseSession } from "../../shared/database/types.js";
 import { assertExecutionTimeoutMs } from "../../shared/execution-timeout.js";
 import type { JobEventRepository } from "../../jobs/application/job-event-repository.js";
 import type { Job } from "../../jobs/domain/job.js";
@@ -14,6 +15,14 @@ import { ExecutionStatus } from "../domain/execution-status.js";
 import type { ExecutionRepository } from "./execution-repository.js";
 import type { QueueRepository } from "../../queues/application/queue-repository.js";
 import { QueueStatus } from "../../queues/domain/queue-status.js";
+import { hasQueueCapacity, type Queue } from "../../queues/domain/queue.js";
+
+export const DISPATCH_DEFERRALS = ["QUEUE_PAUSED", "QUEUE_AT_CAPACITY", "QUEUE_BACKLOGGED"] as const;
+
+export type DispatchDeferral = (typeof DISPATCH_DEFERRALS)[number];
+
+export const isDispatchDeferral = (error: string): error is DispatchDeferral =>
+  DISPATCH_DEFERRALS.some((deferral) => deferral === error);
 
 export type DispatchJobInput = Readonly<{
   job: Job;
@@ -26,7 +35,7 @@ export type DispatchJobInput = Readonly<{
 }>;
 
 export type DispatchJobResult =
-  | Readonly<{ ok: false; error: "QUEUE_PAUSED" | "JOB_STATE_CHANGED"; job: Job }>
+  | Readonly<{ ok: false; error: DispatchDeferral | "JOB_STATE_CHANGED"; job: Job }>
   | Readonly<{ ok: true; executionId: string; job: Job }>;
 
 export type PrepareExecutionDispatchInput = Readonly<{
@@ -90,6 +99,27 @@ export const prepareExecutionDispatch = ({
   return { execution, queuedJob, dispatchedExecution, event, jobEvent } as const;
 };
 
+const findDispatchDeferral = async (
+  queue: Queue,
+  job: Job,
+  jobRepository: JobRepository,
+  database: DatabaseSession,
+): Promise<DispatchDeferral | undefined> => {
+  if (queue.status === QueueStatus.PAUSED) {
+    return "QUEUE_PAUSED";
+  }
+
+  if (!hasQueueCapacity(queue, await jobRepository.countSlotHoldingByQueue(queue.id, database))) {
+    return "QUEUE_AT_CAPACITY";
+  }
+
+  if (await jobRepository.hasPendingAhead(job, database)) {
+    return "QUEUE_BACKLOGGED";
+  }
+
+  return undefined;
+};
+
 export const dispatchJob = async ({
   job,
   queueRepository,
@@ -106,14 +136,20 @@ export const dispatchJob = async ({
       throw new Error(`Queue not found during dispatch: ${job.queueId}`);
     }
 
-    if (queue.status === QueueStatus.PAUSED) {
-      const currentJob = await jobRepository.findByJobId(job.id, database);
+    const persistedJob = await jobRepository.findByJobId(job.id, database);
 
-      if (!currentJob || currentJob.projectId !== job.projectId) {
-        throw new Error(`Job not found during dispatch: ${job.id}`);
-      }
+    if (!persistedJob || persistedJob.projectId !== job.projectId) {
+      throw new Error(`Job not found during dispatch: ${job.id}`);
+    }
 
-      return { ok: false, error: "QUEUE_PAUSED", job: currentJob };
+    if (persistedJob.status !== job.status) {
+      return { ok: false, error: "JOB_STATE_CHANGED", job: persistedJob };
+    }
+
+    const deferral = await findDispatchDeferral(queue, job, jobRepository, database);
+
+    if (deferral) {
+      return { ok: false, error: deferral, job: persistedJob };
     }
 
     const { execution, queuedJob, dispatchedExecution, event, jobEvent } = prepareExecutionDispatch({

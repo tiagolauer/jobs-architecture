@@ -4,7 +4,7 @@ import type { ExecutionRepository } from "../../src/executions/application/execu
 import type { Execution } from "../../src/executions/domain/execution.js";
 import type { JobRepository } from "../../src/jobs/application/job-repository.js";
 import type { Job } from "../../src/jobs/domain/job.js";
-import type { JobStatus as JobStatusValue } from "../../src/jobs/domain/job-status.js";
+import { SLOT_HOLDING_JOB_STATUSES, type JobStatus as JobStatusValue } from "../../src/jobs/domain/job-status.js";
 import type { DatabaseSession } from "../../src/shared/database/types.js";
 import type { OutboxRepository } from "../../src/shared/outbox/application/outbox-repository.js";
 import type { OutboxService } from "../../src/shared/outbox/application/outbox-service.js";
@@ -57,6 +57,19 @@ class InMemoryJobRepository implements JobRepository {
 
   async findByJobId(jobId: string): Promise<Job | undefined> {
     return this.jobs.get(jobId);
+  }
+
+  async countSlotHoldingByQueue(queueId: string): Promise<number> {
+    return [...this.jobs.values()].filter((storedJob) =>
+      storedJob.queueId === queueId && SLOT_HOLDING_JOB_STATUSES.includes(storedJob.status)).length;
+  }
+
+  async hasPendingAhead(candidate: Pick<Job, "id" | "queueId" | "createdAt">): Promise<boolean> {
+    return [...this.jobs.values()].some((storedJob) =>
+      storedJob.queueId === candidate.queueId
+      && storedJob.status === "pending"
+      && storedJob.id !== candidate.id
+      && storedJob.createdAt < candidate.createdAt);
   }
 }
 
@@ -233,6 +246,80 @@ describe("dispatchJob", () => {
       outboxRepository: new InMemoryOutboxRepository(),
       outboxService: new InMemoryOutboxService(),
     })).resolves.toEqual({ ok: false, error: "QUEUE_PAUSED", job });
+  });
+
+  it.each(["queued", "running", "cancelling"] as const)(
+    "defers a pending job while a %s job holds the only queue slot",
+    async (slotHolderStatus) => {
+      const jobRepository = new InMemoryJobRepository();
+      const executionRepository = new InMemoryExecutionRepository();
+      const outboxRepository = new InMemoryOutboxRepository();
+      await jobRepository.create({
+        ...job,
+        id: "job_550e8400-e29b-41d4-a716-446655440001",
+        status: slotHolderStatus,
+        createdAt: "2026-08-15T11:00:00.000Z",
+      });
+      await jobRepository.create(job);
+
+      await expect(dispatchJob({
+        job,
+        queueRepository,
+        jobRepository,
+        executionRepository,
+        jobEventRepository: new InMemoryJobEventRepository(),
+        outboxRepository,
+        outboxService: new InMemoryOutboxService(),
+      })).resolves.toEqual({ ok: false, error: "QUEUE_AT_CAPACITY", job });
+      expect(executionRepository.executions.size).toBe(0);
+      expect(outboxRepository.events).toEqual([]);
+    },
+  );
+
+  it.each(["retrying", "succeeded", "dead", "cancelled", "scheduled"] as const)(
+    "does not count a %s job against the queue concurrency",
+    async (freeStatus) => {
+      const jobRepository = new InMemoryJobRepository();
+      await jobRepository.create({
+        ...job,
+        id: "job_550e8400-e29b-41d4-a716-446655440001",
+        status: freeStatus,
+        createdAt: "2026-08-15T11:00:00.000Z",
+      });
+      await jobRepository.create(job);
+
+      await expect(dispatchJob({
+        job,
+        queueRepository,
+        jobRepository,
+        executionRepository: new InMemoryExecutionRepository(),
+        jobEventRepository: new InMemoryJobEventRepository(),
+        outboxRepository: new InMemoryOutboxRepository(),
+        outboxService: new InMemoryOutboxService(),
+      })).resolves.toMatchObject({ ok: true, job: { status: "queued" } });
+    },
+  );
+
+  it("defers a new job behind older pending jobs even when a slot is free", async () => {
+    const jobRepository = new InMemoryJobRepository();
+    const executionRepository = new InMemoryExecutionRepository();
+    await jobRepository.create({
+      ...job,
+      id: "job_550e8400-e29b-41d4-a716-446655440001",
+      createdAt: "2026-08-15T11:00:00.000Z",
+    });
+    await jobRepository.create(job);
+
+    await expect(dispatchJob({
+      job,
+      queueRepository,
+      jobRepository,
+      executionRepository,
+      jobEventRepository: new InMemoryJobEventRepository(),
+      outboxRepository: new InMemoryOutboxRepository(),
+      outboxService: new InMemoryOutboxService(),
+    })).resolves.toEqual({ ok: false, error: "QUEUE_BACKLOGGED", job });
+    expect(executionRepository.executions.size).toBe(0);
   });
 
   it("returns the current persisted job when another dispatcher wins the transition", async () => {

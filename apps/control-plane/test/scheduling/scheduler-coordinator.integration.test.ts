@@ -113,7 +113,7 @@ describeDocker("SchedulerCoordinator", () => {
     const queue = createQueue({
       projectId: project.id,
       name: "default",
-      concurrency: 1,
+      concurrency: 10,
       maxAttempts: 3,
       timeoutMs: 1_000,
       retryPolicy: { strategy: "fixed", baseDelayMs: 0 },
@@ -209,7 +209,7 @@ describeDocker("SchedulerCoordinator", () => {
     const queue = createQueue({
       projectId: project.id,
       name: "default",
-      concurrency: 1,
+      concurrency: 10,
       maxAttempts: 3,
       timeoutMs: 1_000,
       retryPolicy: { strategy: "fixed", baseDelayMs: 0 },
@@ -337,7 +337,7 @@ describeDocker("SchedulerCoordinator", () => {
     const pausedQueue = createQueue({
       projectId: project.id,
       name: "paused",
-      concurrency: 1,
+      concurrency: 10,
       maxAttempts: 3,
       timeoutMs: 1_000,
       retryPolicy: { strategy: "fixed", baseDelayMs: 0 },
@@ -384,7 +384,7 @@ describeDocker("SchedulerCoordinator", () => {
     const queue = createQueue({
       projectId: project.id,
       name: "resumed",
-      concurrency: 1,
+      concurrency: 10,
       maxAttempts: 3,
       timeoutMs: 1_000,
       retryPolicy: { strategy: "fixed", baseDelayMs: 0 },
@@ -426,7 +426,7 @@ describeDocker("SchedulerCoordinator", () => {
     const queue = createQueue({
       projectId: project.id,
       name: "fair",
-      concurrency: 1,
+      concurrency: 10,
       maxAttempts: 3,
       timeoutMs: 1_000,
       retryPolicy: { strategy: "fixed", baseDelayMs: 0 },
@@ -475,7 +475,7 @@ describeDocker("SchedulerCoordinator", () => {
     const queue = createQueue({
       projectId: project.id,
       name: "default",
-      concurrency: 1,
+      concurrency: 10,
       maxAttempts: 3,
       timeoutMs: 1_000,
       retryPolicy: { strategy: "fixed", baseDelayMs: 0 },
@@ -502,6 +502,8 @@ describeDocker("SchedulerCoordinator", () => {
           jobRepository.findPendingQueueCandidate(transaction),
         claimPendingForActiveQueue: (queueId, transaction) =>
           jobRepository.claimPendingForActiveQueue(queueId, transaction),
+        countSlotHoldingByQueue: (queueId, transaction) =>
+          jobRepository.countSlotHoldingByQueue(queueId, transaction),
         transitionStatus: (ownerProjectId, jobId, expectedStatuses, status, transaction) =>
           jobRepository.transitionStatus(ownerProjectId, jobId, expectedStatuses, status, transaction),
         claimDueScheduled: async (now, transaction) => {
@@ -559,6 +561,8 @@ describeDocker("SchedulerCoordinator", () => {
           jobRepository.findPendingQueueCandidate(database),
         claimPendingForActiveQueue: (queueId, database) =>
           jobRepository.claimPendingForActiveQueue(queueId, database),
+        countSlotHoldingByQueue: (queueId, database) =>
+          jobRepository.countSlotHoldingByQueue(queueId, database),
         transitionStatus: (ownerProjectId, jobId, expectedStatuses, status, database) =>
           jobRepository.transitionStatus(ownerProjectId, jobId, expectedStatuses, status, database),
         claimDueScheduled: async (now, database) => {

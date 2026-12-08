@@ -1,6 +1,7 @@
 import type { ProjectLookup } from "../../projects/application/project-lookup.js";
 import type { QueueLookup } from "../../queues/application/queue-lookup.js";
 import type { ExecutionCoordinator } from "../../executions/application/execution-coordinator.js";
+import { isDispatchDeferral } from "../../executions/application/dispatch-job.js";
 import { createJob, type CreateJobInput, type Job } from "../domain/job.js";
 import { JobStatus } from "../domain/job-status.js";
 import type { JobRepository } from "./job-repository.js";
@@ -68,7 +69,7 @@ const dispatchIfPending = async (
     return { ok: true, job: dispatch.job };
   }
 
-  if (dispatch.error === "QUEUE_PAUSED" && dispatch.job.status === JobStatus.PENDING) {
+  if (isDispatchDeferral(dispatch.error) && dispatch.job.status === JobStatus.PENDING) {
     return { ok: true, job: dispatch.job };
   }
 

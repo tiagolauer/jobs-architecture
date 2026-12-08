@@ -17,6 +17,7 @@ import {
 } from "@jobs-architecture/protocol";
 import { HandlerRegistry, type ExecutionContext, type JobHandler } from "./handler-registry.js";
 import { ExecutionTimeoutError, NonRetryableError } from "./errors.js";
+import { ExecutionSlots } from "./execution-slots.js";
 import {
   executionCancellationRoutingKey,
   executionEventRoutingKey,
@@ -36,6 +37,7 @@ export type WorkerRuntimeOptions = Readonly<{
   queues: readonly string[];
   registry: HandlerRegistry;
   transport: WorkerTransport;
+  concurrency?: number;
   heartbeatIntervalMs?: number;
   gracePeriodMs?: number;
   reportRetryDelaysMs?: readonly number[];
@@ -110,6 +112,7 @@ export class WorkerRuntime {
   private readonly reportRetryDelaysMs: readonly number[];
   private readonly sleep: (delayMs: number) => Promise<void>;
   private readonly now: () => Date;
+  private readonly executionSlots: ExecutionSlots;
   private stateValue: WorkerState = "STOPPED";
   private connected = false;
   private heartbeatInterval: ReturnType<typeof setInterval> | undefined;
@@ -130,6 +133,7 @@ export class WorkerRuntime {
       : DEFAULT_REPORT_RETRY_DELAYS_MS;
     this.sleep = options.sleep ?? defaultSleep;
     this.now = options.now ?? (() => new Date());
+    this.executionSlots = new ExecutionSlots(options.concurrency ?? Number.POSITIVE_INFINITY);
   }
 
   get state(): WorkerState {
@@ -204,6 +208,7 @@ export class WorkerRuntime {
         const unsubscribe = await this.options.transport.subscribe<ExecutionRequestedPayload>({
           queueName: workerQueueName(this.options.projectId, this.options.name, queue),
           routingKey: executionRoutingKey(this.options.projectId, queue),
+          prefetch: this.options.concurrency,
           parsePayload: (payload) => executionRequestedPayloadSchema.parse(payload),
           onMessage: async (message, acknowledgement) => this.accept(message.payload, acknowledgement),
         });
@@ -261,6 +266,7 @@ export class WorkerRuntime {
     const executionUnsubscribeResults = await Promise.allSettled(
       executionUnsubscribeHandlers.map(async (unsubscribe) => unsubscribe()),
     );
+    this.executionSlots.rejectWaiters();
     const drained = await this.waitForActiveTasks();
 
     if (!drained) {
@@ -307,13 +313,30 @@ export class WorkerRuntime {
       return Promise.resolve();
     }
 
-    const task = this.execute(request, acknowledgement);
+    const task = this.executeWithinSlot(request, acknowledgement);
     this.activeTasks.add(task);
     void task.then(
       () => this.activeTasks.delete(task),
       () => this.activeTasks.delete(task),
     );
     return task;
+  }
+
+  private async executeWithinSlot(
+    request: ExecutionRequestedPayload,
+    acknowledgement: MessageAcknowledgement,
+  ): Promise<void> {
+    if (!await this.executionSlots.acquire()) {
+      return;
+    }
+
+    try {
+      if (this.stateValue === "READY") {
+        await this.execute(request, acknowledgement);
+      }
+    } finally {
+      this.executionSlots.release();
+    }
   }
 
   private cancel(request: ExecutionCancelRequestedPayload, acknowledgement: MessageAcknowledgement): Promise<void> {

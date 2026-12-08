@@ -158,7 +158,7 @@ const createProjectQueueAndWorker = async (
     url: `/api/v1/projects/${project.id}/queues`,
     payload: {
       name: "default",
-      concurrency: 1,
+      concurrency: 10,
       maxAttempts: 1,
       timeoutMs: 30_000,
       retryPolicy: { strategy: "fixed", baseDelayMs: 0 },

@@ -1,32 +1,14 @@
 import { buildApp } from "./app.js";
 import { createDatabase } from "./shared/database/factory.js";
 import { migrate } from "./shared/database/migrate.js";
+import { controlPlaneMigrations } from "./migrations.js";
 import { PostgresProjectRepository } from "./projects/infrastructure/postgres-project-repository.js";
-import { projectsMigration } from "./projects/infrastructure/projects-migration.js";
 import { PostgresQueueRepository } from "./queues/infrastructure/postgres-queue-repository.js";
-import { queuesMigration } from "./queues/infrastructure/queues-migration.js";
-import { queueStatusMigration } from "./queues/infrastructure/queue-status-migration.js";
-import { jobsMigration } from "./jobs/infrastructure/jobs-migration.js";
-import { scheduledJobsDueIndexMigration } from "./scheduling/infrastructure/scheduled-jobs-due-index-migration.js";
-import { pendingJobsActiveIndexMigration } from "./scheduling/infrastructure/pending-jobs-active-index-migration.js";
-import { pendingJobsQueueClaimIndexMigration } from "./scheduling/infrastructure/pending-jobs-queue-claim-index-migration.js";
 import { PostgresJobRepository } from "./jobs/infrastructure/postgres-job-repository.js";
 import { createExecutionCoordinator } from "./executions/application/execution-coordinator.js";
-import { idempotencyMigration } from "./jobs/infrastructure/idempotency-migration.js";
-import { executionsMigration } from "./executions/infrastructure/executions-migration.js";
-import { executionStartedAtMigration } from "./executions/infrastructure/execution-started-at-migration.js";
-import { executionCompletionMigration } from "./executions/infrastructure/execution-completion-migration.js";
-import { executionFailureMigration } from "./executions/infrastructure/execution-failure-migration.js";
-import { executionReliabilityMigration } from "./executions/infrastructure/execution-reliability-migration.js";
-import { executionCancellationMigration } from "./executions/infrastructure/execution-cancellation-migration.js";
-import { executionCancellationValidationMigration } from "./executions/infrastructure/execution-cancellation-validation-migration.js";
-import { executionTimeoutMigration } from "./executions/infrastructure/execution-timeout-migration.js";
-import { executionTimeoutValidationMigration } from "./executions/infrastructure/execution-timeout-validation-migration.js";
 import { PostgresExecutionRepository } from "./executions/infrastructure/postgres-execution-repository.js";
 import { RabbitMqMessageBus } from "./shared/messaging/rabbitmq-message-bus.js";
-import { workersMigration } from "./workers/infrastructure/workers-migration.js";
 import { PostgresWorkerRepository } from "./workers/infrastructure/postgres-worker-repository.js";
-import { eventsOutboxMigration } from "./shared/outbox/infrastructure/events-outbox-migration.js";
 import { PostgresOutboxRepository } from "./shared/outbox/infrastructure/postgres-outbox-repository.js";
 import { PostgresOutboxService } from "./shared/outbox/infrastructure/postgres-outbox-service.js";
 import { OutboxPublisher } from "./shared/outbox/application/outbox-publisher.js";
@@ -48,23 +30,14 @@ import { handleExecutionStarted } from "./executions/application/handle-executio
 import { handleExecutionSucceeded } from "./executions/application/handle-execution-succeeded.js";
 import { handleExecutionFailed } from "./executions/application/handle-execution-failed.js";
 import { handleExecutionCancelled } from "./executions/application/handle-execution-cancelled.js";
-import { messagingInboxMigration } from "./shared/inbox/messaging-inbox-migration.js";
 import { processInboxMessage } from "./shared/inbox/process-inbox-message.js";
-import { jobRetryLifecycleMigration } from "./jobs/infrastructure/job-retry-lifecycle-migration.js";
 import { createQueueLookup } from "./queues/application/queue-lookup.js";
-import { executionAttemptsMigration } from "./executions/infrastructure/execution-attempts-migration.js";
 import { RetryCoordinator } from "./executions/application/retry-coordinator.js";
-import { workerHeartbeatMigration } from "./workers/infrastructure/worker-heartbeat-migration.js";
 import { handleWorkerHeartbeat } from "./workers/application/handle-worker-heartbeat.js";
 import { workerHeartbeatPayloadSchema, workerHeartbeatSchema } from "@jobs-architecture/protocol";
 import { LeaseReaper } from "./executions/application/lease-reaper.js";
-import { jobEventsMigration } from "./jobs/infrastructure/job-events-migration.js";
-import { jobEventTerminalConflictMigration } from "./jobs/infrastructure/job-event-terminal-conflict-migration.js";
-import { jobEventTerminalConflictValidationMigration } from "./jobs/infrastructure/job-event-terminal-conflict-validation-migration.js";
 import { PostgresJobEventRepository } from "./jobs/infrastructure/postgres-job-event-repository.js";
 import { SchedulerCoordinator } from "./scheduling/application/scheduler-coordinator.js";
-import { jobCancellationMigration } from "./jobs/infrastructure/job-cancellation-migration.js";
-import { jobCancellationValidationMigration } from "./jobs/infrastructure/job-cancellation-validation-migration.js";
 
 const connectionString = process.env.DATABASE_URL;
 const rabbitMqUrl = process.env.RABBITMQ_URL;
@@ -78,36 +51,7 @@ if (!rabbitMqUrl) {
 }
 
 const database = createDatabase({ connectionString });
-await migrate(database, [
-  projectsMigration,
-  queuesMigration,
-  queueStatusMigration,
-  jobsMigration,
-  scheduledJobsDueIndexMigration,
-  pendingJobsActiveIndexMigration,
-  pendingJobsQueueClaimIndexMigration,
-  idempotencyMigration,
-  executionsMigration,
-  executionStartedAtMigration,
-  executionCompletionMigration,
-  executionFailureMigration,
-  executionReliabilityMigration,
-  workersMigration,
-  workerHeartbeatMigration,
-  eventsOutboxMigration,
-  messagingInboxMigration,
-  jobRetryLifecycleMigration,
-  jobCancellationMigration,
-  jobCancellationValidationMigration,
-  executionCancellationMigration,
-  executionCancellationValidationMigration,
-  executionAttemptsMigration,
-  jobEventsMigration,
-  jobEventTerminalConflictMigration,
-  jobEventTerminalConflictValidationMigration,
-  executionTimeoutMigration,
-  executionTimeoutValidationMigration,
-]);
+await migrate(database, controlPlaneMigrations);
 const jobRepository = new PostgresJobRepository(database);
 const jobEventRepository = new PostgresJobEventRepository(database);
 const queueRepository = new PostgresQueueRepository(database);
