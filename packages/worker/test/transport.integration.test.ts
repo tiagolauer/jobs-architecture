@@ -112,6 +112,24 @@ describeDocker("RabbitMqWorkerTransport recovery", () => {
     expect(recovered).toBe(true);
   }, TEST_TIMEOUT_MS);
 
+  it("closes without hanging while a publish is still waiting for its confirm", async () => {
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      const racingTransport = new RabbitMqWorkerTransport({ url: rabbitMq.connectionString });
+      await racingTransport.connect();
+
+      const publishing = racingTransport
+        .publish("project.prj_transport_recovery.worker.heartbeat", registration)
+        .then(() => "published" as const, () => "rejected" as const);
+      const closing = racingTransport.close().then(() => "closed" as const);
+      const outcome = await Promise.race([
+        Promise.all([publishing, closing]),
+        new Promise<"hung">((resolve) => setTimeout(() => resolve("hung"), RECOVERY_TIMEOUT_MS)),
+      ]);
+
+      expect(outcome).not.toBe("hung");
+    }
+  }, TEST_TIMEOUT_MS);
+
   it("dead-letters a request it cannot parse instead of dropping it", async () => {
     const deadLetterTransport = new RabbitMqWorkerTransport({ url: rabbitMq.connectionString });
     const queueName = "worker.prj_dead_letter.worker.default";

@@ -14,6 +14,7 @@ export const EXECUTIONS_EXCHANGE = "runner.executions";
 const EXCHANGE_TYPE = "topic";
 const DEAD_LETTER_EXCHANGE_TYPE = "fanout";
 const DEFAULT_CONFIRM_TIMEOUT_MS = 10_000;
+const CONNECTION_CLOSE_TIMEOUT_MS = 5_000;
 const DEFAULT_RECONNECT_DELAY_MS = 100;
 
 export type RabbitMqConfig = Readonly<{
@@ -28,6 +29,7 @@ type RabbitMqConnection = {
   readonly closed: Promise<Error>;
   fail: (error: Error) => void;
   failure?: Error;
+  closing?: Promise<void>;
 };
 
 type StoredSubscription = Readonly<{
@@ -122,6 +124,10 @@ export class RabbitMqMessageBus implements MessageBus {
         await active.connection.channel.cancel(active.consumerTag);
       }
     };
+  }
+
+  isConnected(): boolean {
+    return !this.closed && this.activeConnection !== undefined && !this.activeConnection.failure;
   }
 
   async close(): Promise<void> {
@@ -284,12 +290,30 @@ export class RabbitMqMessageBus implements MessageBus {
     }, this.config.reconnectDelayMs ?? DEFAULT_RECONNECT_DELAY_MS);
   }
 
-  private async closeConnection(activeConnection: RabbitMqConnection): Promise<void> {
+  private closeConnection(activeConnection: RabbitMqConnection): Promise<void> {
     if (this.activeConnection === activeConnection) {
       this.activeConnection = undefined;
     }
-    await Promise.allSettled([activeConnection.channel.close()]);
-    await Promise.allSettled([activeConnection.connection.close()]);
+
+    activeConnection.closing ??= this.terminateConnection(activeConnection);
+
+    return activeConnection.closing;
+  }
+
+  private async terminateConnection({ connection }: RabbitMqConnection): Promise<void> {
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const socketClosed = new Promise<void>((resolve) => {
+      connection.once("close", () => resolve());
+    });
+    const timedOut = new Promise<void>((resolve) => {
+      timeout = setTimeout(resolve, CONNECTION_CLOSE_TIMEOUT_MS);
+    });
+
+    await Promise.race([Promise.allSettled([connection.close()]), socketClosed, timedOut]);
+
+    if (timeout) {
+      clearTimeout(timeout);
+    }
   }
 
   private async consume(

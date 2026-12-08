@@ -15,6 +15,7 @@ export const EXECUTIONS_EXCHANGE = "runner.executions";
 const EXCHANGE_TYPE = "topic";
 const DEAD_LETTER_EXCHANGE_TYPE = "fanout";
 const DEFAULT_CONFIRM_TIMEOUT_MS = 10_000;
+const CONNECTION_CLOSE_TIMEOUT_MS = 5_000;
 const UNLIMITED_PREFETCH = 0;
 
 export type RabbitMqWorkerTransportConfig = Readonly<{
@@ -32,6 +33,7 @@ type RabbitMqConnection = {
   readonly closed: Promise<Error>;
   fail: (error: Error) => void;
   failure?: Error;
+  closing?: Promise<void>;
 };
 
 export const executionRoutingKey = (projectId: string, queueName: string): string =>
@@ -176,7 +178,7 @@ export class RabbitMqWorkerTransport implements WorkerTransport {
       this.activeConnection = activeConnection;
       return activeConnection;
     } catch (error) {
-      await connection.close();
+      await Promise.allSettled([connection.close()]);
       throw error;
     }
   }
@@ -203,12 +205,30 @@ export class RabbitMqWorkerTransport implements WorkerTransport {
     }
   }
 
-  private async closeConnection(activeConnection: RabbitMqConnection): Promise<void> {
+  private closeConnection(activeConnection: RabbitMqConnection): Promise<void> {
     if (this.activeConnection === activeConnection) {
       this.activeConnection = undefined;
     }
-    await Promise.allSettled([activeConnection.channel.close()]);
-    await Promise.allSettled([activeConnection.connection.close()]);
+
+    activeConnection.closing ??= this.terminateConnection(activeConnection);
+
+    return activeConnection.closing;
+  }
+
+  private async terminateConnection({ connection }: RabbitMqConnection): Promise<void> {
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const socketClosed = new Promise<void>((resolve) => {
+      connection.once("close", () => resolve());
+    });
+    const timedOut = new Promise<void>((resolve) => {
+      timeout = setTimeout(resolve, CONNECTION_CLOSE_TIMEOUT_MS);
+    });
+
+    await Promise.race([Promise.allSettled([connection.close()]), socketClosed, timedOut]);
+
+    if (timeout) {
+      clearTimeout(timeout);
+    }
   }
 
   private async consume<TPayload>(

@@ -273,6 +273,33 @@ describe("RabbitMqMessageBus", () => {
     return deadLetters;
   };
 
+  it("closes without hanging while a publish is still waiting for its confirm", async () => {
+    if (!rabbitMq) {
+      throw new Error("RabbitMQ was not initialized");
+    }
+
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      const racingBus = await RabbitMqMessageBus.connect({ url: rabbitMq.connectionString });
+      const publishing = racingBus
+        .publish(executionRoutingKey("project-close-race", "queue-close-race"), {
+          messageId: `message-close-race-${attempt}`,
+          messageType: "test.message",
+          version: 1,
+          occurredAt: "2026-12-08T12:00:00.000Z",
+          correlationId: "correlation-close-race",
+          payload: { value: "race" },
+        })
+        .then(() => "published" as const, () => "rejected" as const);
+      const closing = racingBus.close().then(() => "closed" as const);
+      const outcome = await Promise.race([
+        Promise.all([publishing, closing]),
+        new Promise<"hung">((resolve) => setTimeout(() => resolve("hung"), DELIVERY_TIMEOUT)),
+      ]);
+
+      expect(outcome).not.toBe("hung");
+    }
+  }, TEST_TIMEOUT);
+
   it("dead-letters discarded messages with their reason, source queue and original routing key", async () => {
     if (!messageBus) {
       throw new Error("RabbitMQ message bus was not initialized");
