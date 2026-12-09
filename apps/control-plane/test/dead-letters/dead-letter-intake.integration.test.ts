@@ -163,7 +163,7 @@ describeDocker("dead-letter intake", () => {
   };
 
   const storedFor = (messageId: string) => waitFor(async () => {
-    const stored = await deadLetterRepository.listRecent(200);
+    const stored = await deadLetterRepository.list({ limit: 200 });
 
     return stored.find((entry) => entry.messageId === messageId);
   });
@@ -257,8 +257,86 @@ describeDocker("dead-letter intake", () => {
       expect(asProject.statusCode).toBe(403);
       await expect(deadLetterRepository.deleteReceivedBefore(new Date(Date.now() - 60_000), 100)).resolves.toBe(0);
       await expect(deadLetterRepository.deleteReceivedBefore(new Date(Date.now() + 60_000), 100)).resolves.toBe(3);
-      await expect(deadLetterRepository.listRecent(10)).resolves.toEqual([]);
+      await expect(deadLetterRepository.list({ limit: 10 })).resolves.toEqual([]);
     } finally {
+      await app.close();
+    }
+  }, TEST_TIMEOUT);
+
+  it("filters stored messages and replays one with its original routing key and signature", async () => {
+    const replayQueue = "test.dead-letter-replay";
+    const routingKey = `project.${queue.projectId}.queue.default`;
+    const signature = "a".repeat(64);
+    const app = buildApp({
+      projectRepository: new PostgresProjectRepository(database!),
+      queueRepository,
+      jobRepository,
+      deadLetterRepository,
+      republishDeadLetter: (publication) => messageBus!.republish(publication),
+      auth: { adminToken: ADMIN_TOKEN, findProjectIdByApiKey: async () => queue.projectId },
+    });
+    const admin = { authorization: `Bearer ${ADMIN_TOKEN}` };
+    const received: { content: string; signature: unknown; type: unknown }[] = [];
+    const consumer = await observer!.createChannel();
+    await consumer.assertQueue(replayQueue, { exclusive: true });
+    await consumer.bindQueue(replayQueue, "runner.executions", routingKey);
+    await consumer.consume(replayQueue, (message) => {
+      if (message) {
+        received.push({
+          content: message.content.toString(),
+          signature: message.properties.headers?.["x-runner-signature"],
+          type: message.properties.type,
+        });
+        consumer.ack(message);
+      }
+    });
+
+    try {
+      const body = Buffer.from(JSON.stringify({ messageId: "msg_replayable", note: "fixed downstream" }));
+      channel.publish(DEAD_LETTER_EXCHANGE, routingKey, body, {
+        contentType: "application/json",
+        persistent: true,
+        type: "worker.heartbeat",
+        headers: createDeadLetterHeaders(DeadLetterReason.REJECTED_BY_CONSUMER, WORK_QUEUE, new Date(), signature),
+      });
+      await channel.waitForConfirms();
+      await deadLetter(Buffer.from(JSON.stringify({ messageId: "msg_other" })), DeadLetterReason.INVALID_MESSAGE, "test.other");
+      const stored = await storedFor("msg_replayable");
+      await storedFor("msg_other");
+
+      const byReason = await app.inject({
+        method: "GET",
+        url: `/api/v1/dead-letters?reason=${DeadLetterReason.REJECTED_BY_CONSUMER}&projectId=${queue.projectId}`,
+        headers: admin,
+      });
+      const byType = await app.inject({ method: "GET", url: "/api/v1/dead-letters?messageType=test.other", headers: admin });
+      const future = await app.inject({ method: "GET", url: "/api/v1/dead-letters?since=2999-01-01T00:00:00Z", headers: admin });
+      const replayed = await app.inject({ method: "POST", url: `/api/v1/dead-letters/${stored.id}/replay`, headers: admin });
+      const missing = await app.inject({ method: "POST", url: "/api/v1/dead-letters/dlq_missing/replay", headers: admin });
+      const asProject = await app.inject({
+        method: "POST",
+        url: `/api/v1/dead-letters/${stored.id}/replay`,
+        headers: { authorization: "Bearer rk_some-project-key" },
+      });
+
+      expect(byReason.json<{ deadLetters: readonly { messageId: string; signed: boolean }[] }>().deadLetters)
+        .toEqual([expect.objectContaining({ messageId: "msg_replayable", signed: true })]);
+      expect(byType.json<{ deadLetters: readonly { messageId: string }[] }>().deadLetters.map(({ messageId }) => messageId))
+        .toEqual(["msg_other"]);
+      expect(future.json<{ deadLetters: readonly unknown[] }>().deadLetters).toEqual([]);
+      expect(replayed.statusCode).toBe(200);
+      expect(replayed.json()).toMatchObject({ id: stored.id, replayedAt: expect.any(String) });
+      expect(missing.statusCode).toBe(404);
+      expect(asProject.statusCode).toBe(403);
+      await waitFor(async () => (received.length > 0 ? received : undefined));
+      expect(received).toEqual([{ content: body.toString(), signature, type: "worker.heartbeat" }]);
+
+      await database!.query("UPDATE dead_letters SET body_truncated = true WHERE id = $1", [stored.id]);
+      const truncated = await app.inject({ method: "POST", url: `/api/v1/dead-letters/${stored.id}/replay`, headers: admin });
+
+      expect(truncated.json()).toMatchObject({ error: { code: "DEAD_LETTER_NOT_REPLAYABLE" } });
+    } finally {
+      await consumer.close();
       await app.close();
     }
   }, TEST_TIMEOUT);

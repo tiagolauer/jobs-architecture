@@ -1,4 +1,4 @@
-import { connect, type ChannelModel, type ConfirmChannel, type ConsumeMessage } from "amqplib";
+import { connect, type ChannelModel, type ConfirmChannel, type ConsumeMessage, type Options } from "amqplib";
 import {
   createDeadLetterHeaders,
   DEAD_LETTER_EXCHANGE,
@@ -26,11 +26,14 @@ const CONNECTION_CLOSE_TIMEOUT_MS = 5_000;
 const DEFAULT_RECONNECT_DELAY_MS = 100;
 const DEFAULT_REQUEUE_DELAY_MS = 1_000;
 
+export type MessageBodySigner = (routingKey: string, body: Buffer) => Promise<string | undefined>;
+
 export type RabbitMqConfig = Readonly<{
   url: string;
   confirmTimeoutMs?: number;
   reconnectDelayMs?: number;
   requeueDelayMs?: number;
+  signBody?: MessageBodySigner;
 }>;
 
 type RabbitMqConnection = {
@@ -83,9 +86,17 @@ const toDeadLetterDelivery = (delivery: ConsumeMessage): DeadLetterDelivery => {
     reason: readHeader(delivery, DeadLetterHeader.REASON),
     sourceQueue: readHeader(delivery, DeadLetterHeader.SOURCE_QUEUE),
     deadLetteredAt: readHeader(delivery, DeadLetterHeader.DEAD_LETTERED_AT),
+    signature: readHeader(delivery, SIGNATURE_HEADER),
     content: delivery.content,
   };
 };
+
+export type RawPublication = Readonly<{
+  routingKey: string;
+  content: Buffer;
+  messageType: string | null;
+  signature: string | null;
+}>;
 
 export class RabbitMqMessageBus implements MessageBus {
   private readonly subscriptions = new Map<number, StoredConsumer>();
@@ -110,20 +121,32 @@ export class RabbitMqMessageBus implements MessageBus {
     message: MessageEnvelope<TPayload, string>,
     options?: PublishOptions,
   ): Promise<void> {
+    const content = Buffer.from(JSON.stringify(message));
+    const signature = await this.config.signBody?.(routingKey, content);
+
+    await this.publishContent(routingKey, content, {
+      type: message.messageType,
+      ...(signature === undefined ? {} : { headers: { [SIGNATURE_HEADER]: signature } }),
+      ...(options?.expiresInMs === undefined ? {} : { expiration: String(options.expiresInMs) }),
+    });
+  }
+
+  republish({ routingKey, content, messageType, signature }: RawPublication): Promise<void> {
+    return this.publishContent(routingKey, content, {
+      ...(messageType === null ? {} : { type: messageType }),
+      ...(signature === null ? {} : { headers: { [SIGNATURE_HEADER]: signature } }),
+    });
+  }
+
+  private async publishContent(routingKey: string, content: Buffer, options: Options.Publish): Promise<void> {
     const activeConnection = await this.requireConnection();
 
     try {
-      activeConnection.channel.publish(
-        EXECUTIONS_EXCHANGE,
-        routingKey,
-        Buffer.from(JSON.stringify(message)),
-        {
-          contentType: "application/json",
-          persistent: true,
-          type: message.messageType,
-          ...(options?.expiresInMs === undefined ? {} : { expiration: String(options.expiresInMs) }),
-        },
-      );
+      activeConnection.channel.publish(EXECUTIONS_EXCHANGE, routingKey, content, {
+        contentType: "application/json",
+        persistent: true,
+        ...options,
+      });
       await this.waitForConfirms(activeConnection);
     } catch (error) {
       const publishError = error instanceof Error ? error : new Error(String(error));
@@ -498,7 +521,7 @@ export class RabbitMqMessageBus implements MessageBus {
         contentType: delivery.properties.contentType,
         persistent: true,
         type: delivery.properties.type,
-        headers: createDeadLetterHeaders(reason, sourceQueue, new Date()),
+        headers: createDeadLetterHeaders(reason, sourceQueue, new Date(), readHeader(delivery, SIGNATURE_HEADER)),
       });
       await this.waitForConfirms(activeConnection);
     } catch {

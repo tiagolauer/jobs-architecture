@@ -1,7 +1,7 @@
 import Fastify, { type FastifyServerOptions } from "fastify";
 import { registerAuthHook, type AuthConfig } from "./auth/http/auth-hook.js";
 import type { DeadLetterRepository } from "./dead-letters/application/dead-letter-repository.js";
-import { registerDeadLetterRoutes } from "./dead-letters/http/dead-letter-routes.js";
+import { registerDeadLetterRoutes, type DeadLetterRoutesDependencies } from "./dead-letters/http/dead-letter-routes.js";
 import type { JobRepository } from "./jobs/application/job-repository.js";
 import type { ExecutionCoordinator } from "./executions/application/execution-coordinator.js";
 import type { ExecutionRepository } from "./executions/application/execution-repository.js";
@@ -37,6 +37,7 @@ type BuildAppDependencies = Readonly<{
   messageBus?: MessageBus;
   projectApiKeyRepository?: ProjectApiKeyRepository;
   deadLetterRepository?: DeadLetterRepository;
+  republishDeadLetter?: DeadLetterRoutesDependencies["republishDeadLetter"];
   scheduleRepository?: ScheduleRepository;
   workerKeys?: Omit<WorkerKeyRoutesDependencies, "projectLookup">;
   auth?: AuthConfig;
@@ -56,6 +57,7 @@ export const buildApp = ({
   messageBus,
   projectApiKeyRepository,
   deadLetterRepository,
+  republishDeadLetter,
   scheduleRepository,
   workerKeys,
   auth,
@@ -108,7 +110,7 @@ export const buildApp = ({
     registerWorkerKeyRoutes(app, { projectLookup, ...workerKeys });
   }
   if (deadLetterRepository) {
-    registerDeadLetterRoutes(app, { deadLetterRepository });
+    registerDeadLetterRoutes(app, { deadLetterRepository, republishDeadLetter });
   }
   if (scheduleRepository) {
     registerScheduleRoutes(app, {

@@ -4,6 +4,7 @@ export type DeadLetterDelivery = Readonly<{
   reason: string | undefined;
   sourceQueue: string | undefined;
   deadLetteredAt: string | undefined;
+  signature: string | undefined;
   content: Buffer;
 }>;
 

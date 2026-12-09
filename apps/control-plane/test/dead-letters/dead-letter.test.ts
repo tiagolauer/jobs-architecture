@@ -11,6 +11,7 @@ describe("createDeadLetter", () => {
       reason: "invalid_message",
       sourceQueue: "work.prj_1.default",
       deadLetteredAt: "2026-12-08T11:59:58Z",
+      signature: "signed-by-the-worker",
       content: Buffer.from(JSON.stringify({ messageId: "exe_1", payload: { executionId: "exe_1" } })),
     }, RECEIVED_AT);
 
@@ -25,6 +26,8 @@ describe("createDeadLetter", () => {
       receivedAt: "2026-12-08T12:00:00.000Z",
       body: '{"messageId":"exe_1","payload":{"executionId":"exe_1"}}',
       bodyTruncated: false,
+      signature: "signed-by-the-worker",
+      replayedAt: null,
     });
   });
 

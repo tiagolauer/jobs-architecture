@@ -66,6 +66,7 @@ const assemble = async ({ database, messageBus, settings, tuning }: AssemblyInpu
   const app = buildApp({
     ...repositories,
     messageBus,
+    republishDeadLetter: (publication) => messageBus.republish(publication),
     workerKeys: { signingSecret: settings.workerKeySecret, workerKeyRepository: repositories.workerKeyRepository },
     auth: {
       adminToken: settings.adminToken,

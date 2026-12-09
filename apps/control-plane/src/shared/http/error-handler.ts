@@ -13,6 +13,8 @@ export type PublicErrorCode =
   | "SCHEDULE_NAME_ALREADY_EXISTS"
   | "INVALID_CRON_EXPRESSION"
   | "INVALID_TIME_ZONE"
+  | "DEAD_LETTER_NOT_FOUND"
+  | "DEAD_LETTER_NOT_REPLAYABLE"
   | "WORKER_SIGNING_NOT_CONFIGURED"
   | "PROJECT_SLUG_ALREADY_EXISTS"
   | "QUEUE_NAME_ALREADY_EXISTS"
@@ -37,6 +39,8 @@ const messages: Readonly<Record<PublicErrorCode, string>> = {
   SCHEDULE_NAME_ALREADY_EXISTS: "Schedule name already exists",
   INVALID_CRON_EXPRESSION: "Cron expression is not valid",
   INVALID_TIME_ZONE: "Time zone is not a valid IANA time zone",
+  DEAD_LETTER_NOT_FOUND: "Dead letter not found",
+  DEAD_LETTER_NOT_REPLAYABLE: "Dead letter body was truncated and cannot be replayed",
   WORKER_SIGNING_NOT_CONFIGURED: "Worker signing is not configured on this control plane",
   PROJECT_SLUG_ALREADY_EXISTS: "Project slug already exists",
   QUEUE_NAME_ALREADY_EXISTS: "Queue name already exists",

@@ -20,6 +20,6 @@ export const ALL_BACKGROUND_PROCESSES: readonly BackgroundProcessName[] = Object
 export type ControlPlaneTuning = Readonly<{
   leaseDurationMs?: number;
   pollIntervalMs?: number;
-  messageBus?: Omit<RabbitMqConfig, "url">;
+  messageBus?: Omit<RabbitMqConfig, "url" | "signBody">;
   backgroundProcesses?: readonly BackgroundProcessName[];
 }>;

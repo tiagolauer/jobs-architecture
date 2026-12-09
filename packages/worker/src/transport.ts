@@ -49,6 +49,12 @@ type ActiveSubscription = Readonly<{
   consumerTag: string;
 }>;
 
+const readSignature = (delivery: ConsumeMessage): string | undefined => {
+  const value: unknown = delivery.properties.headers?.[SIGNATURE_HEADER];
+
+  return typeof value === "string" ? value : undefined;
+};
+
 export const executionRoutingKey = (projectId: string, queueName: string): string =>
   `project.${projectId}.queue.${queueName}`;
 
@@ -383,7 +389,7 @@ export class RabbitMqWorkerTransport implements WorkerTransport {
         contentType: delivery.properties.contentType,
         persistent: true,
         type: delivery.properties.type,
-        headers: createDeadLetterHeaders(reason, sourceQueue, new Date()),
+        headers: createDeadLetterHeaders(reason, sourceQueue, new Date(), readSignature(delivery)),
       });
       await this.waitForConfirms(activeConnection);
     } catch {

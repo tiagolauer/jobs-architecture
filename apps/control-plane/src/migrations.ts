@@ -48,6 +48,7 @@ import { dispatchNotificationsMigration } from "./scheduling/infrastructure/disp
 import { scheduleTimeZoneAndOverlapMigration } from "./schedules/infrastructure/schedule-time-zone-and-overlap-migration.js";
 import { workerKeysMigration } from "./workers/infrastructure/worker-keys-migration.js";
 import { deadLettersMigration } from "./dead-letters/infrastructure/dead-letters-migration.js";
+import { deadLetterReplayMigration } from "./dead-letters/infrastructure/dead-letter-replay-migration.js";
 import { workerProtocolRevisionMigration } from "./workers/infrastructure/worker-protocol-revision-migration.js";
 import { projectApiKeysMultipleMigration } from "./projects/infrastructure/project-api-keys-multiple-migration.js";
 import type { Migration } from "./shared/database/types.js";
@@ -101,4 +102,5 @@ export const controlPlaneMigrations: readonly Migration[] = [
   scheduleNextRunPrecisionMigration,
   dispatchNotificationsMigration,
   scheduleTimeZoneAndOverlapMigration,
+  deadLetterReplayMigration,
 ];
