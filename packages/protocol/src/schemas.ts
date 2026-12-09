@@ -15,12 +15,12 @@ const jsonValueSchema: z.ZodType<JsonValue> = z.lazy(() =>
     z.number(),
     z.string(),
     z.array(jsonValueSchema),
-    z.record(jsonValueSchema),
+    z.record(z.string(), jsonValueSchema),
   ]),
 );
 
 const identifier = z.string().min(1);
-const timestamp = z.string().datetime({ offset: true });
+const timestamp = z.iso.datetime({ offset: true });
 
 export const executionRequestedPayloadSchema = z.object({
   executionId: identifier,

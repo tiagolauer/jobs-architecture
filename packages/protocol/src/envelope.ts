@@ -5,7 +5,7 @@ export const messageEnvelopeSchema = <TPayload extends z.ZodType>(payloadSchema:
     messageId: z.string().min(1),
     messageType: z.string().min(1),
     version: z.literal(1),
-    occurredAt: z.string().datetime({ offset: true }),
+    occurredAt: z.iso.datetime({ offset: true }),
     correlationId: z.string().min(1),
     payload: payloadSchema,
   }).strict();

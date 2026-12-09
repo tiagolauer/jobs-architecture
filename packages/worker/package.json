@@ -7,7 +7,7 @@
   "types": "./dist/index.d.ts",
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "test": "vitest run --pool=threads --poolOptions.threads.singleThread",
+    "test": "vitest run --pool=threads --no-file-parallelism --maxWorkers=1",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
@@ -17,8 +17,9 @@
   "devDependencies": {
     "@jobs-architecture/testing": "workspace:*",
     "@types/amqplib": "^0.10.8",
-    "@types/node": "^24.3.0",
-    "typescript": "^5.9.2",
-    "vitest": "^3.2.4"
+    "@types/node": "^24.19.4",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.8",
+    "vitest": "^4.1.12"
   }
 }

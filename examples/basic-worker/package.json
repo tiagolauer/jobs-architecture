@@ -14,7 +14,7 @@
     "@jobs-architecture/worker": "workspace:*"
   },
   "devDependencies": {
-    "@types/node": "^24.3.0",
-    "typescript": "^5.9.2"
+    "@types/node": "^24.19.4",
+    "typescript": "^5.9.3"
   }
 }
