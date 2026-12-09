@@ -176,4 +176,25 @@ describeDocker("recurring schedules", () => {
     await expect(app.inject({ method: "DELETE", url })).resolves.toMatchObject({ statusCode: 404 });
     await expect(jobsOf()).resolves.toHaveLength(2);
   }, TEST_TIMEOUT);
+
+  it("advances a schedule whose due time was written with more precision than the application reads", async () => {
+    const created = await createSchedule({ name: "precise" });
+    const schedule = created.json<ScheduleResponse>();
+    const jobsBefore = (await jobsOf()).length;
+    await database!.query(
+      "UPDATE job_schedules SET next_run_at = '2026-12-09 12:00:00.123456+00' WHERE id = $1",
+      [schedule.id],
+    );
+    const stored = await scheduleRepository.findById(projectId, schedule.id);
+    const dueAt = new Date("2026-12-09T12:00:30.000Z");
+
+    expect(stored?.nextRunAt).toBe("2026-12-09T12:00:00.123Z");
+    await expect(coordinatorAt(dueAt).runOnce()).resolves.toBe(1);
+    await expect(coordinatorAt(dueAt).runOnce()).resolves.toBe(0);
+    await expect(scheduleRepository.findById(projectId, schedule.id)).resolves.toMatchObject({
+      lastRunAt: dueAt.toISOString(),
+      nextRunAt: "2026-12-09T12:05:00.000Z",
+    });
+    await expect(jobsOf()).resolves.toHaveLength(jobsBefore + 1);
+  }, TEST_TIMEOUT);
 });
