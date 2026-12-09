@@ -1,119 +1,26 @@
-import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
-import { createServer } from "node:net";
-import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { createTestPostgres, createTestRabbitMq, isDockerAvailable } from "../../packages/testing/src/index.js";
+import { isDockerAvailable } from "../../packages/testing/src/index.js";
 import { createWorker, RabbitMqWorkerTransport } from "../../packages/worker/src/index.js";
+import { ADMIN_TOKEN, startControlPlaneProcess, waitFor } from "./control-plane-process.js";
 
 const TEST_TIMEOUT_MS = 240_000;
-const POLL_INTERVAL_MS = 100;
-const POLL_TIMEOUT_MS = 60_000;
 const HANDLER_DURATION_MS = 300;
 const SUBMITTED_JOBS = 3;
 const DISPATCH_REDELIVERY_SECONDS = 2;
 const UNBOUND_QUEUE = "late";
-const ADMIN_TOKEN = "e2e-admin-token-0123456789abcdef0123";
-const SERVER_ENTRY = fileURLToPath(new URL("../../apps/control-plane/dist/server.js", import.meta.url));
 const describeDocker = isDockerAvailable() ? describe : describe.skip;
-
-type ApiResponse<Body> = Readonly<{ status: number; body: Body }>;
-
-const waitFor = async <T>(action: () => Promise<T | undefined>, description: string): Promise<T> => {
-  const deadline = Date.now() + POLL_TIMEOUT_MS;
-
-  while (Date.now() < deadline) {
-    const result = await action();
-
-    if (result !== undefined) {
-      return result;
-    }
-
-    await new Promise<void>((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
-  }
-
-  throw new Error(`Timed out waiting for ${description}`);
-};
-
-const findFreePort = (): Promise<number> => new Promise((resolve, reject) => {
-  const probe = createServer();
-  probe.once("error", reject);
-  probe.listen(0, "127.0.0.1", () => {
-    const address = probe.address();
-    probe.close(() => {
-      if (address === null || typeof address === "string") {
-        reject(new Error("Could not allocate a free port"));
-        return;
-      }
-
-      resolve(address.port);
-    });
-  });
-});
 
 describeDocker("control plane process (requires Docker and a built server)", () => {
   it("authenticates, redelivers a dropped request, enforces queue concurrency, cancels queued work and stops on SIGTERM", async () => {
-    if (!existsSync(SERVER_ENTRY)) {
-      throw new Error("apps/control-plane/dist/server.js is missing. Run pnpm build before this test.");
-    }
-
-    const [postgres, rabbitMq] = await Promise.all([createTestPostgres(), createTestRabbitMq()]);
-    const port = await findFreePort();
-    const baseUrl = `http://127.0.0.1:${port}`;
-    const serverOutput: string[] = [];
-    const server = spawn(process.execPath, [SERVER_ENTRY], {
-      env: {
-        ...process.env,
-        DATABASE_URL: postgres.connectionString,
-        RABBITMQ_URL: rabbitMq.connectionString,
-        PORT: String(port),
-        ADMIN_TOKEN,
-        LOG_LEVEL: "warn",
-        DISPATCH_REDELIVERY_SECONDS: String(DISPATCH_REDELIVERY_SECONDS),
-      },
-      stdio: ["ignore", "pipe", "pipe"],
+    const controlPlane = await startControlPlaneProcess({
+      DISPATCH_REDELIVERY_SECONDS: String(DISPATCH_REDELIVERY_SECONDS),
     });
-    server.stdout.on("data", (chunk: Buffer) => serverOutput.push(chunk.toString()));
-    server.stderr.on("data", (chunk: Buffer) => serverOutput.push(chunk.toString()));
-    const exited = new Promise<number | null>((resolve) => {
-      server.once("exit", (code) => resolve(code));
-    });
-    const request = async <Body>(
-      method: string,
-      path: string,
-      token?: string,
-      payload?: unknown,
-    ): Promise<ApiResponse<Body>> => {
-      const response = await fetch(`${baseUrl}${path}`, {
-        method,
-        headers: {
-          ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
-          ...(payload === undefined ? {} : { "content-type": "application/json" }),
-        },
-        body: payload === undefined ? undefined : JSON.stringify(payload),
-      });
-      const text = await response.text();
-      const isJson = response.headers.get("content-type")?.includes("application/json") ?? false;
-
-      return { status: response.status, body: (isJson ? JSON.parse(text) : text) as Body };
-    };
+    const { request, rabbitMq } = controlPlane;
     let running = 0;
     let maxRunning = 0;
     let worker: ReturnType<typeof createWorker> | undefined;
 
     try {
-      await waitFor(async () => {
-        const exitCode = server.exitCode;
-
-        if (exitCode !== null) {
-          throw new Error(`Server exited with ${exitCode}: ${serverOutput.join("")}`);
-        }
-
-        const ready = await request<unknown>("GET", "/health/ready").catch(() => undefined);
-
-        return ready?.status === 200 ? ready : undefined;
-      }, "server readiness");
-
       const anonymous = await request<unknown>("GET", "/api/v1/projects");
       const project = await request<{ id: string; apiKey: string }>("POST", "/api/v1/projects", ADMIN_TOKEN, {
         slug: "server-process",
@@ -278,20 +185,14 @@ describeDocker("control plane process (requires Docker and a built server)", () 
       expect(cancelledJob.body.status).toBe("cancelled");
       expect(cancelledExecutions.body).toEqual([expect.objectContaining({ status: "cancelled", workerId: null })]);
 
-      server.kill("SIGTERM");
-      const exitCode = await exited;
+      const exitCode = await controlPlane.terminate();
 
       if (process.platform !== "win32") {
         expect(exitCode).toBe(0);
       }
     } finally {
       await worker?.shutdown();
-      if (server.exitCode === null) {
-        server.kill("SIGKILL");
-        await exited;
-      }
-      await rabbitMq.stop();
-      await postgres.stop();
+      await controlPlane.stop();
     }
   }, TEST_TIMEOUT_MS);
 });

@@ -43,6 +43,7 @@ describeDocker("throughput and start handshake latency", () => {
     const controlPlane = await environment.startControlPlane({
       startSchedulerCoordinator: true,
       leaseDurationMs: COMPLETION_TIMEOUT_MS,
+      productionPollIntervals: true,
     });
     const workers: Array<Awaited<ReturnType<typeof startWorker>>> = [];
     const handlerEnteredAt = new Map<string, number>();
@@ -54,7 +55,7 @@ describeDocker("throughput and start handshake latency", () => {
         `SELECT id FROM ${QUEUES_TABLE} WHERE project_id = $1`,
         [projectId],
       );
-      const resized = await controlPlane.app.inject({
+      const resized = await controlPlane.api({
         method: "PATCH",
         url: `/api/v1/projects/${projectId}/queues/${queues[0]?.id}`,
         payload: { concurrency: QUEUE_CONCURRENCY },

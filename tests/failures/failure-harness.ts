@@ -1,20 +1,6 @@
 import { randomUUID } from "node:crypto";
-import {
-  executionCancelledPayloadSchema,
-  executionCancelledSchema,
-  executionFailedPayloadSchema,
-  executionFailedSchema,
-  executionStartedPayloadSchema,
-  executionStartedSchema,
-  executionSucceededPayloadSchema,
-  executionSucceededSchema,
-  workerHeartbeatPayloadSchema,
-  workerHeartbeatSchema,
-  workerRegisteredPayloadSchema,
-  workerRegisteredSchema,
-  type ExecutionRequested,
-  type JsonValue,
-} from "../../packages/protocol/src/index.js";
+import type { InjectOptions, LightMyRequestResponse } from "fastify";
+import type { ExecutionRequested, JsonValue } from "../../packages/protocol/src/index.js";
 import {
   createWorker,
   RabbitMqWorkerTransport,
@@ -22,66 +8,48 @@ import {
   type Worker,
 } from "../../packages/worker/src/index.js";
 import {
-  createTestPostgres,
-  createTestRabbitMq,
+  createTestBackends,
   type TestPostgres,
   type TestRabbitMq,
 } from "../../packages/testing/src/index.js";
-import { buildApp } from "../../apps/control-plane/src/app.js";
-import { controlPlaneMigrations } from "../../apps/control-plane/src/migrations.js";
-import { createExecutionCoordinator } from "../../apps/control-plane/src/executions/application/execution-coordinator.js";
-import { handleExecutionFailed } from "../../apps/control-plane/src/executions/application/handle-execution-failed.js";
-import { handleExecutionCancelled } from "../../apps/control-plane/src/executions/application/handle-execution-cancelled.js";
-import { handleExecutionStarted } from "../../apps/control-plane/src/executions/application/handle-execution-started.js";
-import { publishExecutionStartDecision } from "../../apps/control-plane/src/executions/application/publish-execution-start-decision.js";
-import { classifyConsumerError } from "../../apps/control-plane/src/consumer-error-classification.js";
-import { handleExecutionSucceeded } from "../../apps/control-plane/src/executions/application/handle-execution-succeeded.js";
-import { LeaseReaper } from "../../apps/control-plane/src/executions/application/lease-reaper.js";
-import { RetryCoordinator } from "../../apps/control-plane/src/executions/application/retry-coordinator.js";
-import { SchedulerCoordinator } from "../../apps/control-plane/src/scheduling/application/scheduler-coordinator.js";
+import { createControlPlane } from "../../apps/control-plane/src/composition/control-plane.js";
+import {
+  BackgroundProcessName,
+  type ControlPlaneSettings,
+} from "../../apps/control-plane/src/composition/control-plane-settings.js";
+import type { LeaseReaper } from "../../apps/control-plane/src/executions/application/lease-reaper.js";
+import type { RetryCoordinator } from "../../apps/control-plane/src/executions/application/retry-coordinator.js";
 import type { Execution } from "../../apps/control-plane/src/executions/domain/execution.js";
-import { PostgresExecutionRepository } from "../../apps/control-plane/src/executions/infrastructure/postgres-execution-repository.js";
+import type { PostgresExecutionRepository } from "../../apps/control-plane/src/executions/infrastructure/postgres-execution-repository.js";
 import type { Job } from "../../apps/control-plane/src/jobs/domain/job.js";
-import { PostgresJobEventRepository } from "../../apps/control-plane/src/jobs/infrastructure/postgres-job-event-repository.js";
-import { PostgresJobRepository } from "../../apps/control-plane/src/jobs/infrastructure/postgres-job-repository.js";
-import { createProjectLookup } from "../../apps/control-plane/src/projects/application/project-lookup.js";
-import { PostgresProjectRepository } from "../../apps/control-plane/src/projects/infrastructure/postgres-project-repository.js";
-import { createQueueLookup } from "../../apps/control-plane/src/queues/application/queue-lookup.js";
-import { PostgresQueueRepository } from "../../apps/control-plane/src/queues/infrastructure/postgres-queue-repository.js";
-import { createDatabase } from "../../apps/control-plane/src/shared/database/factory.js";
-import { migrate } from "../../apps/control-plane/src/shared/database/migrate.js";
+import type { PostgresJobRepository } from "../../apps/control-plane/src/jobs/infrastructure/postgres-job-repository.js";
 import type { Database } from "../../apps/control-plane/src/shared/database/types.js";
-import { processInboxMessage } from "../../apps/control-plane/src/shared/inbox/process-inbox-message.js";
 import {
   executionRoutingKey,
-  RabbitMqMessageBus,
+  type RabbitMqMessageBus,
 } from "../../apps/control-plane/src/shared/messaging/rabbitmq-message-bus.js";
-import { OutboxPublisher } from "../../apps/control-plane/src/shared/outbox/application/outbox-publisher.js";
-import { EVENTS_OUTBOX_TABLE, eventsOutboxMigration } from "../../apps/control-plane/src/shared/outbox/infrastructure/events-outbox-migration.js";
-import { PostgresOutboxRepository } from "../../apps/control-plane/src/shared/outbox/infrastructure/postgres-outbox-repository.js";
-import { PostgresOutboxService } from "../../apps/control-plane/src/shared/outbox/infrastructure/postgres-outbox-service.js";
-import { handleWorkerHeartbeat } from "../../apps/control-plane/src/workers/application/handle-worker-heartbeat.js";
-import { handleWorkerRegistered } from "../../apps/control-plane/src/workers/application/handle-worker-registered.js";
-import { PostgresWorkerRepository } from "../../apps/control-plane/src/workers/infrastructure/postgres-worker-repository.js";
+import type { OutboxPublisher } from "../../apps/control-plane/src/shared/outbox/application/outbox-publisher.js";
+import { EVENTS_OUTBOX_TABLE } from "../../apps/control-plane/src/shared/outbox/infrastructure/events-outbox-migration.js";
+import type { PostgresOutboxRepository } from "../../apps/control-plane/src/shared/outbox/infrastructure/postgres-outbox-repository.js";
 
 export const TEST_TIMEOUT_MS = 180_000;
+export const ADMIN_TOKEN = "failure-admin-token-0123456789abcdef0123";
 const POLL_INTERVAL_MS = 25;
 const POLL_TIMEOUT_MS = 20_000;
 const SERVICE_POLL_INTERVAL_MS = 25;
 const TEST_LEASE_DURATION_MS = 300;
-
-const migrations = controlPlaneMigrations;
+const OPERATIONAL_RETENTION_DAYS = 7;
 
 export type ControlPlaneOptions = Readonly<{
-  startOutboxPublisher?: boolean;
   startRetryCoordinator?: boolean;
   startLeaseReaper?: boolean;
   startSchedulerCoordinator?: boolean;
   leaseDurationMs?: number;
+  productionPollIntervals?: boolean;
 }>;
 
 export type ControlPlaneHarness = Readonly<{
-  app: ReturnType<typeof buildApp>;
+  api: (request: InjectOptions) => Promise<LightMyRequestResponse>;
   database: Database;
   messageBus: RabbitMqMessageBus;
   jobRepository: PostgresJobRepository;
@@ -126,250 +94,65 @@ export const waitFor = async <T>(
   throw new Error(`Timed out waiting for ${description}`);
 };
 
+const enabledProcesses = (options: ControlPlaneOptions) => [
+  BackgroundProcessName.OUTBOX_PUBLISHER,
+  ...(options.startSchedulerCoordinator ? [BackgroundProcessName.DISPATCH_SCHEDULER] : []),
+  ...(options.startRetryCoordinator ? [BackgroundProcessName.RETRY_COORDINATOR] : []),
+  ...(options.startLeaseReaper ? [BackgroundProcessName.LEASE_REAPER] : []),
+];
+
 const startControlPlane = async (
-  connectionString: string,
+  databaseUrl: string,
   rabbitMqUrl: string,
   options: ControlPlaneOptions = {},
 ): Promise<ControlPlaneHarness> => {
-  const database = createDatabase({ connectionString });
-  await migrate(database, migrations);
-  const projectRepository = new PostgresProjectRepository(database);
-  const queueRepository = new PostgresQueueRepository(database);
-  const queueLookup = createQueueLookup(queueRepository);
-  const jobRepository = new PostgresJobRepository(database);
-  const jobEventRepository = new PostgresJobEventRepository(database);
-  const executionRepository = new PostgresExecutionRepository(database);
-  const workerRepository = new PostgresWorkerRepository(database);
-  const outboxRepository = new PostgresOutboxRepository(database);
-  const outboxService = new PostgresOutboxService(database);
-  const projectLookup = createProjectLookup(projectRepository);
-  const messageBus = await RabbitMqMessageBus.connect({
-    url: rabbitMqUrl,
-    confirmTimeoutMs: 1_000,
-    reconnectDelayMs: 50,
+  const settings: ControlPlaneSettings = {
+    databaseUrl,
+    rabbitMqUrl,
+    adminToken: ADMIN_TOKEN,
+    metricsToken: undefined,
+    workerKeySecret: undefined,
+    retentionDays: OPERATIONAL_RETENTION_DAYS,
+    jobRetentionDays: 0,
+    dispatchRedeliverySeconds: 0,
+    logLevel: "silent",
+  };
+  const controlPlane = await createControlPlane(settings, {
+    leaseDurationMs: options.leaseDurationMs ?? TEST_LEASE_DURATION_MS,
+    pollIntervalMs: options.productionPollIntervals ? undefined : SERVICE_POLL_INTERVAL_MS,
+    messageBus: { confirmTimeoutMs: 1_000, reconnectDelayMs: 50 },
+    backgroundProcesses: enabledProcesses(options),
   });
-  const unsubscribers = [
-    await messageBus.subscribe({
-      queueName: "control-plane.worker-registrations",
-      routingKey: "project.*.worker.registered",
-      parsePayload: (payload) => workerRegisteredPayloadSchema.parse(payload),
-      onMessage: async (message, acknowledgement) => {
-        const parsed = workerRegisteredSchema.parse(message);
-        await processInboxMessage({
-          database,
-          messageId: parsed.messageId,
-          messageType: parsed.messageType,
-          handler: (transaction) => handleWorkerRegistered({
-            projectLookup,
-            workerRepository,
-            message: parsed,
-            database: transaction,
-          }),
-        });
-        acknowledgement.ack();
-      },
-    }),
-    await messageBus.subscribe({
-      queueName: "control-plane.worker-heartbeats",
-      routingKey: "project.*.worker.heartbeat",
-      parsePayload: (payload) => workerHeartbeatPayloadSchema.parse(payload),
-      onMessage: async (message, acknowledgement) => {
-        const parsed = workerHeartbeatSchema.parse(message);
-        await processInboxMessage({
-          database,
-          messageId: parsed.messageId,
-          messageType: parsed.messageType,
-          handler: (transaction) => handleWorkerHeartbeat({
-            workerRepository,
-            executionRepository,
-            message: parsed,
-            database: transaction,
-            leaseDurationMs: options.leaseDurationMs ?? TEST_LEASE_DURATION_MS,
-          }),
-        });
-        acknowledgement.ack();
-      },
-    }),
-    await messageBus.subscribe({
-      queueName: "control-plane.execution-started",
-      routingKey: "project.*.execution.started",
-      classifyError: classifyConsumerError,
-      parsePayload: (payload) => executionStartedPayloadSchema.parse(payload),
-      onMessage: async (message, acknowledgement) => {
-        const parsed = executionStartedSchema.parse(message);
-        await processInboxMessage({
-          database,
-          messageId: parsed.messageId,
-          messageType: parsed.messageType,
-          handler: async (transaction) => {
-            await handleExecutionStarted({
-              executionRepository,
-              jobRepository,
-              jobEventRepository,
-              message: parsed,
-              database: transaction,
-              leaseDurationMs: options.leaseDurationMs ?? TEST_LEASE_DURATION_MS,
-            });
-          },
-        });
-        await publishExecutionStartDecision({ executionRepository, jobRepository, messageBus, message: parsed });
-        acknowledgement.ack();
-      },
-    }),
-    await messageBus.subscribe({
-      queueName: "control-plane.execution-succeeded",
-      routingKey: "project.*.execution.succeeded",
-      classifyError: classifyConsumerError,
-      parsePayload: (payload) => executionSucceededPayloadSchema.parse(payload),
-      onMessage: async (message, acknowledgement) => {
-        const parsed = executionSucceededSchema.parse(message);
-        await processInboxMessage({
-          database,
-          messageId: parsed.messageId,
-          messageType: parsed.messageType,
-          handler: (transaction) => handleExecutionSucceeded({
-            executionRepository,
-            jobRepository,
-            jobEventRepository,
-            message: parsed,
-            database: transaction,
-          }),
-        });
-        acknowledgement.ack();
-      },
-    }),
-    await messageBus.subscribe({
-      queueName: "control-plane.execution-failed",
-      routingKey: "project.*.execution.failed",
-      classifyError: classifyConsumerError,
-      parsePayload: (payload) => executionFailedPayloadSchema.parse(payload),
-      onMessage: async (message, acknowledgement) => {
-        const parsed = executionFailedSchema.parse(message);
-        await processInboxMessage({
-          database,
-          messageId: parsed.messageId,
-          messageType: parsed.messageType,
-          handler: (transaction) => handleExecutionFailed({
-            executionRepository,
-            jobRepository,
-            jobEventRepository,
-            queueLookup,
-            message: parsed,
-            database: transaction,
-          }),
-        });
-        acknowledgement.ack();
-      },
-    }),
-    await messageBus.subscribe({
-      queueName: "control-plane.execution-cancelled",
-      routingKey: "project.*.execution.cancelled",
-      classifyError: classifyConsumerError,
-      parsePayload: (payload) => executionCancelledPayloadSchema.parse(payload),
-      onMessage: async (message, acknowledgement) => {
-        const parsed = executionCancelledSchema.parse(message);
-        await processInboxMessage({
-          database,
-          messageId: parsed.messageId,
-          messageType: parsed.messageType,
-          handler: (transaction) => handleExecutionCancelled({
-            executionRepository,
-            jobRepository,
-            jobEventRepository,
-            message: parsed,
-            database: transaction,
-          }),
-        });
-        acknowledgement.ack();
-      },
-    }),
-  ];
-  const outboxPublisher = new OutboxPublisher(outboxRepository, messageBus);
-  const retryCoordinator = new RetryCoordinator({
-    jobRepository,
-    queueLookup,
-    executionRepository,
-    jobEventRepository,
-    outboxRepository,
-    outboxService,
-    pollIntervalMs: SERVICE_POLL_INTERVAL_MS,
-  });
-  const leaseReaper = new LeaseReaper({
-    jobRepository,
-    jobEventRepository,
-    queueLookup,
-    executionRepository,
-    outboxService,
-    pollIntervalMs: SERVICE_POLL_INTERVAL_MS,
-  });
-  const schedulerCoordinator = new SchedulerCoordinator({
-    jobRepository,
-    queueLookup,
-    executionRepository,
-    jobEventRepository,
-    outboxRepository,
-    outboxService,
-    pollIntervalMs: SERVICE_POLL_INTERVAL_MS,
-  });
-  const app = buildApp({
-    projectRepository,
-    queueRepository,
-    jobRepository,
-    executionRepository,
-    executionCoordinator: createExecutionCoordinator({
-      queueRepository,
-      jobRepository,
-      executionRepository,
-      jobEventRepository,
-      outboxRepository,
-      outboxService,
-    }),
-  });
+  const { app, database, messageBus, repositories, processes } = controlPlane;
   await app.ready();
-
-  if (options.startOutboxPublisher ?? true) {
-    outboxPublisher.start();
-  }
-  if (options.startRetryCoordinator) {
-    retryCoordinator.start();
-  }
-  if (options.startLeaseReaper) {
-    leaseReaper.start();
-  }
-  if (options.startSchedulerCoordinator) {
-    schedulerCoordinator.start();
-  }
+  controlPlane.start();
 
   let stopped = false;
   return {
-    app,
+    api: (request) => app.inject({
+      ...request,
+      headers: { authorization: `Bearer ${ADMIN_TOKEN}`, ...request.headers },
+    }),
     database,
     messageBus,
-    jobRepository,
-    executionRepository,
-    outboxRepository,
-    outboxPublisher,
-    retryCoordinator,
-    leaseReaper,
+    jobRepository: repositories.jobRepository,
+    executionRepository: repositories.executionRepository,
+    outboxRepository: repositories.outboxRepository,
+    outboxPublisher: processes.outboxPublisher,
+    retryCoordinator: processes.retryCoordinator,
+    leaseReaper: processes.leaseReaper,
     stop: async () => {
       if (stopped) {
         return;
       }
       stopped = true;
-      await schedulerCoordinator.stop();
-      await leaseReaper.stop();
-      await retryCoordinator.stop();
-      await outboxPublisher.stop();
-      await Promise.allSettled(unsubscribers.map(async (unsubscribe) => unsubscribe()));
-      await messageBus.close();
-      await app.close();
-      await database.end();
+      await controlPlane.close();
     },
   };
 };
 
 export const createFailureEnvironment = async (): Promise<FailureEnvironment> => {
-  const [postgres, rabbitMq] = await Promise.all([createTestPostgres(), createTestRabbitMq()]);
+  const { postgres, rabbitMq } = await createTestBackends();
 
   return {
     postgres,
@@ -391,7 +174,7 @@ export const createProjectAndQueue = async (
   slug: string,
   maxAttempts = 3,
 ): Promise<string> => {
-  const projectResponse = await controlPlane.app.inject({
+  const projectResponse = await controlPlane.api({
     method: "POST",
     url: "/api/v1/projects",
     payload: { slug },
@@ -400,7 +183,7 @@ export const createProjectAndQueue = async (
     throw new Error(`Project creation failed: ${projectResponse.body}`);
   }
   const projectId = projectResponse.json<ProjectResponse>().id;
-  const queueResponse = await controlPlane.app.inject({
+  const queueResponse = await controlPlane.api({
     method: "POST",
     url: `/api/v1/projects/${projectId}/queues`,
     payload: {
@@ -424,7 +207,7 @@ export const submitJob = async (
   payload: JsonValue,
   timeoutMs?: number,
 ): Promise<string> => {
-  const response = await controlPlane.app.inject({
+  const response = await controlPlane.api({
     method: "POST",
     url: `/api/v1/projects/${projectId}/jobs`,
     headers: { "idempotency-key": randomUUID() },

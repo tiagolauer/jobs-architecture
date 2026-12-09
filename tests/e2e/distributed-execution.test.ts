@@ -1,50 +1,17 @@
 import { randomUUID } from "node:crypto";
+import type { InjectOptions, LightMyRequestResponse } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createTestPostgres, createTestRabbitMq, isDockerAvailable } from "../../packages/testing/src/index.js";
-import {
-  executionCancelledPayloadSchema,
-  executionCancelledSchema,
-  executionFailedPayloadSchema,
-  executionFailedSchema,
-  executionStartedPayloadSchema,
-  executionStartedSchema,
-  executionSucceededPayloadSchema,
-  executionSucceededSchema,
-  workerRegisteredPayloadSchema,
-  workerRegisteredSchema,
-} from "../../packages/protocol/src/index.js";
+import { createTestBackends, isDockerAvailable, type TestBackends } from "../../packages/testing/src/index.js";
 import { HandlerRegistry, RabbitMqWorkerTransport, WorkerRuntime } from "../../packages/worker/src/index.js";
 import { handlers } from "../../examples/basic-worker/src/index.js";
-import { buildApp } from "../../apps/control-plane/src/app.js";
-import { controlPlaneMigrations } from "../../apps/control-plane/src/migrations.js";
-import { createExecutionCoordinator } from "../../apps/control-plane/src/executions/application/execution-coordinator.js";
-import { handleExecutionFailed } from "../../apps/control-plane/src/executions/application/handle-execution-failed.js";
-import { handleExecutionCancelled } from "../../apps/control-plane/src/executions/application/handle-execution-cancelled.js";
-import { handleExecutionStarted } from "../../apps/control-plane/src/executions/application/handle-execution-started.js";
-import { publishExecutionStartDecision } from "../../apps/control-plane/src/executions/application/publish-execution-start-decision.js";
-import { classifyConsumerError } from "../../apps/control-plane/src/consumer-error-classification.js";
-import { handleExecutionSucceeded } from "../../apps/control-plane/src/executions/application/handle-execution-succeeded.js";
-import { PostgresExecutionRepository } from "../../apps/control-plane/src/executions/infrastructure/postgres-execution-repository.js";
-import { PostgresJobEventRepository } from "../../apps/control-plane/src/jobs/infrastructure/postgres-job-event-repository.js";
-import { PostgresJobRepository } from "../../apps/control-plane/src/jobs/infrastructure/postgres-job-repository.js";
-import { createProjectLookup } from "../../apps/control-plane/src/projects/application/project-lookup.js";
-import { PostgresProjectRepository } from "../../apps/control-plane/src/projects/infrastructure/postgres-project-repository.js";
-import { PostgresQueueRepository } from "../../apps/control-plane/src/queues/infrastructure/postgres-queue-repository.js";
-import { createQueueLookup } from "../../apps/control-plane/src/queues/application/queue-lookup.js";
-import { createDatabase } from "../../apps/control-plane/src/shared/database/factory.js";
-import { migrate } from "../../apps/control-plane/src/shared/database/migrate.js";
+import { createControlPlane, type ControlPlane } from "../../apps/control-plane/src/composition/control-plane.js";
 import type { Database } from "../../apps/control-plane/src/shared/database/types.js";
-import { RabbitMqMessageBus } from "../../apps/control-plane/src/shared/messaging/rabbitmq-message-bus.js";
-import { processInboxMessage } from "../../apps/control-plane/src/shared/inbox/process-inbox-message.js";
-import { OutboxPublisher } from "../../apps/control-plane/src/shared/outbox/application/outbox-publisher.js";
-import { PostgresOutboxRepository } from "../../apps/control-plane/src/shared/outbox/infrastructure/postgres-outbox-repository.js";
-import { PostgresOutboxService } from "../../apps/control-plane/src/shared/outbox/infrastructure/postgres-outbox-service.js";
-import { handleWorkerRegistered } from "../../apps/control-plane/src/workers/application/handle-worker-registered.js";
-import { PostgresWorkerRepository } from "../../apps/control-plane/src/workers/infrastructure/postgres-worker-repository.js";
 
 const TEST_TIMEOUT = 120_000;
 const POLL_INTERVAL_MS = 50;
 const POLL_TIMEOUT_MS = 10_000;
+const SERVICE_POLL_INTERVAL_MS = 50;
+const ADMIN_TOKEN = "e2e-admin-token-0123456789abcdef0123";
 
 type JobResponse = Readonly<{
   id: string;
@@ -68,8 +35,10 @@ type WorkerRow = Readonly<{
   capabilities: readonly string[];
 }>;
 
+type Inject = (request: InjectOptions) => Promise<LightMyRequestResponse>;
+
 type DistributedFixture = Readonly<{
-  app: ReturnType<typeof buildApp>;
+  inject: Inject;
   database: Database;
   rabbitMqUrl: string;
 }>;
@@ -101,7 +70,7 @@ const waitForWorker = async (database: Database, workerId: string): Promise<Work
   }, "worker registration");
 
 const waitForExecution = async (
-  app: ReturnType<typeof buildApp>,
+  inject: Inject,
   projectId: string,
   jobId: string,
   jobStatus: "succeeded" | "dead" | "cancelled",
@@ -110,8 +79,8 @@ const waitForExecution = async (
     : jobStatus === "dead" ? "failed" : "cancelled",
 ): Promise<Readonly<{ job: JobResponse; execution: ExecutionResponse }>> =>
   waitFor(async () => {
-    const jobResponse = await app.inject({ method: "GET", url: `/api/v1/projects/${projectId}/jobs/${jobId}` });
-    const executionsResponse = await app.inject({
+    const jobResponse = await inject({ method: "GET", url: `/api/v1/projects/${projectId}/jobs/${jobId}` });
+    const executionsResponse = await inject({
       method: "GET",
       url: `/api/v1/projects/${projectId}/jobs/${jobId}/executions`,
     });
@@ -127,11 +96,11 @@ const createProjectQueueAndWorker = async (
   slug: string,
   configureRegistry?: (registry: HandlerRegistry) => void,
 ): Promise<Readonly<{ projectId: string; workerId: string; worker: WorkerRuntime }>> => {
-  const projectResponse = await fixture.app.inject({ method: "POST", url: "/api/v1/projects", payload: { slug } });
+  const projectResponse = await fixture.inject({ method: "POST", url: "/api/v1/projects", payload: { slug } });
   expect(projectResponse.statusCode).toBe(201);
   const project = projectResponse.json<{ id: string }>();
 
-  const queueResponse = await fixture.app.inject({
+  const queueResponse = await fixture.inject({
     method: "POST",
     url: `/api/v1/projects/${project.id}/queues`,
     payload: {
@@ -176,180 +145,40 @@ const describeDocker = isDockerAvailable() ? describe : describe.skip;
 
 describeDocker("Distributed execution E2E (requires Docker: PostgreSQL + RabbitMQ)", () => {
   let fixture: DistributedFixture | undefined;
-  let database: Database | undefined;
-  let messageBus: RabbitMqMessageBus | undefined;
-  let postgres: Awaited<ReturnType<typeof createTestPostgres>> | undefined;
-  let rabbitMq: Awaited<ReturnType<typeof createTestRabbitMq>> | undefined;
-  let outboxPublisher: OutboxPublisher | undefined;
-  const unsubscribers: Array<() => Promise<void>> = [];
+  let controlPlane: ControlPlane | undefined;
+  let backends: TestBackends | undefined;
 
   beforeAll(async () => {
-    postgres = await createTestPostgres();
-    rabbitMq = await createTestRabbitMq();
-    database = createDatabase({ connectionString: postgres.connectionString });
-    await migrate(database, controlPlaneMigrations);
-
-    const projectRepository = new PostgresProjectRepository(database);
-    const queueRepository = new PostgresQueueRepository(database);
-    const queueLookup = createQueueLookup(queueRepository);
-    const jobRepository = new PostgresJobRepository(database);
-    const executionRepository = new PostgresExecutionRepository(database);
-    const jobEventRepository = new PostgresJobEventRepository(database);
-    const outboxRepository = new PostgresOutboxRepository(database);
-    const outboxService = new PostgresOutboxService(database);
-    const workerRepository = new PostgresWorkerRepository(database);
-    const projectLookup = createProjectLookup(projectRepository);
-    messageBus = await RabbitMqMessageBus.connect({ url: rabbitMq.connectionString });
-    outboxPublisher = new OutboxPublisher(outboxRepository, messageBus, { pollIntervalMs: 10 });
-    outboxPublisher.start();
-    unsubscribers.push(
-      await messageBus.subscribe({
-        queueName: "control-plane.worker-registrations",
-        routingKey: "project.*.worker.registered",
-        parsePayload: (payload) => workerRegisteredPayloadSchema.parse(payload),
-        onMessage: async (message, acknowledgement) => {
-          const parsedMessage = workerRegisteredSchema.parse(message);
-          await processInboxMessage({
-            database,
-            messageId: parsedMessage.messageId,
-            messageType: parsedMessage.messageType,
-            handler: (transaction) => handleWorkerRegistered({
-              projectLookup,
-              workerRepository,
-              message: parsedMessage,
-              database: transaction,
-            }),
-          });
-          acknowledgement.ack();
-        },
-      }),
-      await messageBus.subscribe({
-        queueName: "control-plane.execution-started",
-        routingKey: "project.*.execution.started",
-        classifyError: classifyConsumerError,
-        parsePayload: (payload) => executionStartedPayloadSchema.parse(payload),
-        onMessage: async (message, acknowledgement) => {
-          const parsedMessage = executionStartedSchema.parse(message);
-          await processInboxMessage({
-            database,
-            messageId: parsedMessage.messageId,
-            messageType: parsedMessage.messageType,
-            handler: async (transaction) => {
-              await handleExecutionStarted({
-                executionRepository,
-                jobRepository,
-                jobEventRepository,
-                message: parsedMessage,
-                database: transaction,
-              });
-            },
-          });
-          await publishExecutionStartDecision({
-            executionRepository,
-            jobRepository,
-            messageBus,
-            message: parsedMessage,
-          });
-          acknowledgement.ack();
-        },
-      }),
-      await messageBus.subscribe({
-        queueName: "control-plane.execution-succeeded",
-        routingKey: "project.*.execution.succeeded",
-        classifyError: classifyConsumerError,
-        parsePayload: (payload) => executionSucceededPayloadSchema.parse(payload),
-        onMessage: async (message, acknowledgement) => {
-          const parsedMessage = executionSucceededSchema.parse(message);
-          await processInboxMessage({
-            database,
-            messageId: parsedMessage.messageId,
-            messageType: parsedMessage.messageType,
-            handler: (transaction) => handleExecutionSucceeded({
-              executionRepository,
-              jobRepository,
-              jobEventRepository,
-              message: parsedMessage,
-              database: transaction,
-            }),
-          });
-          acknowledgement.ack();
-        },
-      }),
-      await messageBus.subscribe({
-        queueName: "control-plane.execution-failed",
-        routingKey: "project.*.execution.failed",
-        classifyError: classifyConsumerError,
-        parsePayload: (payload) => executionFailedPayloadSchema.parse(payload),
-        onMessage: async (message, acknowledgement) => {
-          const parsedMessage = executionFailedSchema.parse(message);
-          await processInboxMessage({
-            database,
-            messageId: parsedMessage.messageId,
-            messageType: parsedMessage.messageType,
-            handler: (transaction) => handleExecutionFailed({
-              executionRepository,
-              jobRepository,
-              jobEventRepository,
-              queueLookup,
-              message: parsedMessage,
-              database: transaction,
-            }),
-          });
-          acknowledgement.ack();
-        },
-      }),
-      await messageBus.subscribe({
-        queueName: "control-plane.execution-cancelled",
-        routingKey: "project.*.execution.cancelled",
-        classifyError: classifyConsumerError,
-        parsePayload: (payload) => executionCancelledPayloadSchema.parse(payload),
-        onMessage: async (message, acknowledgement) => {
-          const parsedMessage = executionCancelledSchema.parse(message);
-          await processInboxMessage({
-            database,
-            messageId: parsedMessage.messageId,
-            messageType: parsedMessage.messageType,
-            handler: (transaction) => handleExecutionCancelled({
-              executionRepository,
-              jobRepository,
-              jobEventRepository,
-              message: parsedMessage,
-              database: transaction,
-            }),
-          });
-          acknowledgement.ack();
-        },
-      }),
-    );
-
-    const app = buildApp({
-      projectRepository,
-      queueRepository,
-      jobRepository,
-      executionRepository,
-      outboxRepository,
-      outboxService,
-      executionCoordinator: createExecutionCoordinator({
-        queueRepository,
-        jobRepository,
-        executionRepository,
-        jobEventRepository,
-        outboxRepository,
-        outboxService,
-      }),
-    });
+    backends = await createTestBackends();
+    const { postgres, rabbitMq } = backends;
+    controlPlane = await createControlPlane({
+      databaseUrl: postgres.connectionString,
+      rabbitMqUrl: rabbitMq.connectionString,
+      adminToken: ADMIN_TOKEN,
+      metricsToken: undefined,
+      workerKeySecret: undefined,
+      retentionDays: 7,
+      jobRetentionDays: 0,
+      dispatchRedeliverySeconds: 60,
+      logLevel: "silent",
+    }, { pollIntervalMs: SERVICE_POLL_INTERVAL_MS });
+    const { app, database } = controlPlane;
     await app.ready();
-    fixture = { app, database, rabbitMqUrl: rabbitMq.connectionString };
+    controlPlane.start();
+    fixture = {
+      inject: (request) => app.inject({
+        ...request,
+        headers: { authorization: `Bearer ${ADMIN_TOKEN}`, ...request.headers },
+      }),
+      database,
+      rabbitMqUrl: rabbitMq.connectionString,
+    };
   }, TEST_TIMEOUT);
 
   afterAll(async () => {
-    await fixture?.app.close();
-    await outboxPublisher?.stop();
-    await Promise.all(unsubscribers.map(async (unsubscribe) => unsubscribe()));
-    await messageBus?.close();
-    await database?.end();
-    await rabbitMq?.stop();
-    await postgres?.stop();
+    await controlPlane?.close();
+    await backends?.rabbitMq.stop();
+    await backends?.postgres.stop();
   }, TEST_TIMEOUT);
 
   it("runs demo.echo through RabbitMQ and persists a succeeded job and execution", async () => {
@@ -360,7 +189,7 @@ describeDocker("Distributed execution E2E (requires Docker: PostgreSQL + RabbitM
     const { projectId, workerId, worker } = await createProjectQueueAndWorker(fixture, "distributed-success");
 
     try {
-      const submitted = await fixture.app.inject({
+      const submitted = await fixture.inject({
         method: "POST",
         url: `/api/v1/projects/${projectId}/jobs`,
         headers: { "idempotency-key": "distributed-success" },
@@ -369,7 +198,7 @@ describeDocker("Distributed execution E2E (requires Docker: PostgreSQL + RabbitM
       const job = submitted.json<JobResponse>();
 
       expect(submitted.statusCode).toBe(201);
-      const completed = await waitForExecution(fixture.app, projectId, job.id, "succeeded");
+      const completed = await waitForExecution(fixture.inject, projectId, job.id, "succeeded");
 
       expect(completed.job).toMatchObject({ id: job.id, status: "succeeded" });
       expect(completed.execution).toMatchObject({
@@ -379,7 +208,7 @@ describeDocker("Distributed execution E2E (requires Docker: PostgreSQL + RabbitM
         result: { message: "hello" },
       });
       expect(
-        (await fixture.app.inject({
+        (await fixture.inject({
           method: "GET",
           url: `/api/v1/projects/${projectId}/jobs/${job.id}/executions`,
         })).json<readonly ExecutionResponse[]>(),
@@ -397,7 +226,7 @@ describeDocker("Distributed execution E2E (requires Docker: PostgreSQL + RabbitM
     const { projectId, worker } = await createProjectQueueAndWorker(fixture, "distributed-failure");
 
     try {
-      const submitted = await fixture.app.inject({
+      const submitted = await fixture.inject({
         method: "POST",
         url: `/api/v1/projects/${projectId}/jobs`,
         headers: { "idempotency-key": "distributed-failure" },
@@ -406,7 +235,7 @@ describeDocker("Distributed execution E2E (requires Docker: PostgreSQL + RabbitM
       const job = submitted.json<JobResponse>();
 
       expect(submitted.statusCode).toBe(201);
-      const completed = await waitForExecution(fixture.app, projectId, job.id, "dead");
+      const completed = await waitForExecution(fixture.inject, projectId, job.id, "dead");
 
       expect(completed.job).toMatchObject({ id: job.id, status: "dead" });
       expect(completed.execution).toMatchObject({ jobId: job.id, status: "failed" });
@@ -440,7 +269,7 @@ describeDocker("Distributed execution E2E (requires Docker: PostgreSQL + RabbitM
     });
 
     try {
-      const stale = (await fixture.app.inject({
+      const stale = (await fixture.inject({
         method: "POST",
         url: `/api/v1/projects/${projectId}/jobs`,
         payload: { type: "demo.held", queue: "default", payload: null },
@@ -455,26 +284,26 @@ describeDocker("Distributed execution E2E (requires Docker: PostgreSQL + RabbitM
         return rows[0]?.pending === "0" ? true : undefined;
       }, "the request to reach the broker");
 
-      const cancellation = await fixture.app.inject({
+      const cancellation = await fixture.inject({
         method: "POST",
         url: `/api/v1/projects/${projectId}/jobs/${stale.id}/cancel`,
       });
       expect(cancellation.json()).toEqual({ id: stale.id, status: "cancelled" });
 
-      const next = (await fixture.app.inject({
+      const next = (await fixture.inject({
         method: "POST",
         url: `/api/v1/projects/${projectId}/jobs`,
         payload: { type: "demo.echo", queue: "default", payload: { value: "after the stale request" } },
       })).json<JobResponse>();
       await replacement.start();
-      await waitForExecution(fixture.app, projectId, next.id, "succeeded");
+      await waitForExecution(fixture.inject, projectId, next.id, "succeeded");
       await replacement.shutdown();
 
-      const staleJob = (await fixture.app.inject({
+      const staleJob = (await fixture.inject({
         method: "GET",
         url: `/api/v1/projects/${projectId}/jobs/${stale.id}`,
       })).json<JobResponse>();
-      const staleExecutions = (await fixture.app.inject({
+      const staleExecutions = (await fixture.inject({
         method: "GET",
         url: `/api/v1/projects/${projectId}/jobs/${stale.id}/executions`,
       })).json<readonly ExecutionResponse[]>();
@@ -516,7 +345,7 @@ describeDocker("Distributed execution E2E (requires Docker: PostgreSQL + RabbitM
     );
 
     try {
-      const submitted = await fixture.app.inject({
+      const submitted = await fixture.inject({
         method: "POST",
         url: `/api/v1/projects/${projectId}/jobs`,
         headers: { "idempotency-key": "distributed-cancellation" },
@@ -526,7 +355,7 @@ describeDocker("Distributed execution E2E (requires Docker: PostgreSQL + RabbitM
       expect(submitted.statusCode).toBe(201);
       await handlerStarted;
       await waitFor(async () => {
-        const response = await fixture.app.inject({
+        const response = await fixture.inject({
           method: "GET",
           url: `/api/v1/projects/${projectId}/jobs/${job.id}`,
         });
@@ -534,15 +363,15 @@ describeDocker("Distributed execution E2E (requires Docker: PostgreSQL + RabbitM
         return currentJob.status === "running" ? currentJob : undefined;
       }, "running job before cancellation");
 
-      const cancellation = await fixture.app.inject({
+      const cancellation = await fixture.inject({
         method: "POST",
         url: `/api/v1/projects/${projectId}/jobs/${job.id}/cancel`,
       });
       expect(cancellation.statusCode).toBe(200);
       expect(cancellation.json()).toEqual({ id: job.id, status: "cancelling" });
 
-      const completed = await waitForExecution(fixture.app, projectId, job.id, "cancelled", "cancelled");
-      const executions = (await fixture.app.inject({
+      const completed = await waitForExecution(fixture.inject, projectId, job.id, "cancelled", "cancelled");
+      const executions = (await fixture.inject({
         method: "GET",
         url: `/api/v1/projects/${projectId}/jobs/${job.id}/executions`,
       })).json<readonly ExecutionResponse[]>();

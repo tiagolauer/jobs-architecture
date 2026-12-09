@@ -57,7 +57,7 @@ describeDocker("PostgreSQL outage recovery", () => {
 
       await environment.postgres.interruptConnections();
       releaseHandler?.();
-      const duringOutage = await controlPlane.app.inject({
+      const duringOutage = await controlPlane.api({
         method: "GET",
         url: `/api/v1/projects/${projectId}/jobs/${jobId}`,
       });
