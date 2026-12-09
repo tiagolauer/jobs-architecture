@@ -19,7 +19,7 @@ const describeDocker = isDockerAvailable() ? describe : describe.skip;
 describeDocker("outbox broker recovery", () => {
   it("keeps dispatch pending while RabbitMQ is down and completes it after recovery", async () => {
     const environment = await createFailureEnvironment();
-    const controlPlane = await environment.startControlPlane();
+    const controlPlane = await environment.startControlPlane({ startOutboxPublisher: false });
     let warmWorker: Awaited<ReturnType<typeof startWorker>> | undefined;
     let recoveredWorker: Awaited<ReturnType<typeof startWorker>> | undefined;
 
@@ -57,6 +57,7 @@ describeDocker("outbox broker recovery", () => {
       );
 
       await environment.rabbitMq.startBroker();
+      controlPlane.outboxPublisher.start();
       recoveredWorker = await startWorker({
         environment,
         projectId,

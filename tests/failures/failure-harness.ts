@@ -41,6 +41,7 @@ const TEST_LEASE_DURATION_MS = 300;
 const OPERATIONAL_RETENTION_DAYS = 7;
 
 export type ControlPlaneOptions = Readonly<{
+  startOutboxPublisher?: boolean;
   startRetryCoordinator?: boolean;
   startLeaseReaper?: boolean;
   startSchedulerCoordinator?: boolean;
@@ -95,7 +96,7 @@ export const waitFor = async <T>(
 };
 
 const enabledProcesses = (options: ControlPlaneOptions) => [
-  BackgroundProcessName.OUTBOX_PUBLISHER,
+  ...(options.startOutboxPublisher === false ? [] : [BackgroundProcessName.OUTBOX_PUBLISHER]),
   ...(options.startSchedulerCoordinator ? [BackgroundProcessName.DISPATCH_SCHEDULER] : []),
   ...(options.startRetryCoordinator ? [BackgroundProcessName.RETRY_COORDINATOR] : []),
   ...(options.startLeaseReaper ? [BackgroundProcessName.LEASE_REAPER] : []),
