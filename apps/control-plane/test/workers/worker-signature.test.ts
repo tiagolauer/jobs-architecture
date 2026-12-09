@@ -33,9 +33,14 @@ const deliveryFor = (
 
 const authenticatorWith = (
   versions: Readonly<Record<string, number>>,
-  options: Readonly<{ signingSecret?: string | undefined; foreignExecutions?: readonly string[] }> = {},
+  options: Readonly<{
+    signingSecret?: string | undefined;
+    previousSigningSecret?: string;
+    foreignExecutions?: readonly string[];
+  }> = {},
 ) => createWorkerMessageAuthenticator({
   signingSecret: "signingSecret" in options ? options.signingSecret : SECRET,
+  previousSigningSecret: options.previousSigningSecret,
   workerKeyRepository: { getVersion: async (projectId) => versions[projectId] ?? 0 },
   belongsToAnotherProject: async (executionId) => (options.foreignExecutions ?? []).includes(executionId),
 });
@@ -67,6 +72,19 @@ describe("worker message authentication", () => {
     await expect(workerIdentity(deliveryFor(PROJECT, deriveWorkerKey(SECRET, PROJECT, 1)))).resolves.toBe(false);
     await expect(workerIdentity(deliveryFor(PROJECT, deriveWorkerKey(SECRET, OTHER_PROJECT, 3)))).resolves.toBe(false);
     await expect(workerIdentity(deliveryFor(PROJECT, undefined))).resolves.toBe(false);
+  });
+
+  it("accepts keys derived from the previous master secret while it is configured", async () => {
+    const newSecret = "rotated-worker-key-secret-0123456789abcdef";
+    const oldKey = deriveWorkerKey(SECRET, PROJECT, 2);
+    const rotating = authenticatorWith({ [PROJECT]: 2 }, { signingSecret: newSecret, previousSigningSecret: SECRET });
+    const rotated = authenticatorWith({ [PROJECT]: 2 }, { signingSecret: newSecret });
+
+    await expect(rotating.workerIdentity(deliveryFor(PROJECT, oldKey))).resolves.toBe(true);
+    await expect(rotating.workerIdentity(deliveryFor(PROJECT, deriveWorkerKey(newSecret, PROJECT, 2)))).resolves.toBe(true);
+    await expect(rotating.workerIdentity(deliveryFor(PROJECT, deriveWorkerKey(SECRET, PROJECT, 1)))).resolves.toBe(true);
+    await expect(rotating.workerIdentity(deliveryFor(PROJECT, deriveWorkerKey(SECRET, PROJECT, 3)))).resolves.toBe(false);
+    await expect(rotated.workerIdentity(deliveryFor(PROJECT, oldKey))).resolves.toBe(false);
   });
 
   it("rejects a body changed after it was signed", async () => {

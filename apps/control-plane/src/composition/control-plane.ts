@@ -43,6 +43,7 @@ const assemble = async ({ database, messageBus, settings, tuning }: AssemblyInpu
     repositories,
     metrics,
     workerKeySecret: settings.workerKeySecret,
+    previousWorkerKeySecret: settings.previousWorkerKeySecret,
     leaseDurationMs: tuning.leaseDurationMs,
   });
   const processes = createBackgroundProcesses({

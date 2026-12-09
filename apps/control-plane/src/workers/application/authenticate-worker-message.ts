@@ -4,6 +4,7 @@ import type { WorkerKeyRepository } from "./worker-key-repository.js";
 
 export type WorkerMessageAuthenticatorInput = Readonly<{
   signingSecret: string | undefined;
+  previousSigningSecret?: string | undefined;
   workerKeyRepository: Pick<WorkerKeyRepository, "getVersion">;
   belongsToAnotherProject: (executionId: string, projectId: string) => Promise<boolean>;
 }>;
@@ -23,8 +24,14 @@ const readExecutionId = (payload: unknown): string | undefined =>
     ? payload.executionId
     : undefined;
 
+const acceptedSigningSecrets = (
+  signingSecret: string,
+  previousSigningSecret: string | undefined,
+): readonly string[] => previousSigningSecret === undefined ? [signingSecret] : [signingSecret, previousSigningSecret];
+
 export const createWorkerMessageAuthenticator = ({
   signingSecret,
+  previousSigningSecret,
   workerKeyRepository,
   belongsToAnotherProject,
 }: WorkerMessageAuthenticatorInput): WorkerMessageAuthenticator => {
@@ -42,8 +49,13 @@ export const createWorkerMessageAuthenticator = ({
       return true;
     }
 
-    return signature !== undefined && acceptedVersions.some((version) =>
-      verifyMessageBody(deriveWorkerKey(signingSecret, projectId, version), content, signature));
+    if (signature === undefined) {
+      return false;
+    }
+
+    return acceptedSigningSecrets(signingSecret, previousSigningSecret).some((secret) =>
+      acceptedVersions.some((version) =>
+        verifyMessageBody(deriveWorkerKey(secret, projectId, version), content, signature)));
   };
 
   const authenticatedProjectOf = async (delivery: IncomingDelivery): Promise<string | undefined> => {

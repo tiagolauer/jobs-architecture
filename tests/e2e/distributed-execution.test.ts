@@ -157,6 +157,7 @@ describeDocker("Distributed execution E2E (requires Docker: PostgreSQL + RabbitM
       adminToken: ADMIN_TOKEN,
       metricsToken: undefined,
       workerKeySecret: undefined,
+      previousWorkerKeySecret: undefined,
       retentionDays: 7,
       jobRetentionDays: 0,
       dispatchRedeliverySeconds: 60,

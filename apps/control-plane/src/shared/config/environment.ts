@@ -9,6 +9,7 @@ export type Environment = Readonly<{
   adminToken: string;
   metricsToken: string | undefined;
   workerKeySecret: string | undefined;
+  previousWorkerKeySecret: string | undefined;
   logLevel: LogLevel;
 }>;
 
@@ -138,8 +139,18 @@ export const loadEnvironment = (source: EnvironmentSource): LoadEnvironmentResul
     adminToken: readAdminToken(source, errors),
     metricsToken: readOptionalSecret(source, "METRICS_TOKEN", MINIMUM_METRICS_TOKEN_LENGTH, errors),
     workerKeySecret: readOptionalSecret(source, "WORKER_KEY_SECRET", MINIMUM_WORKER_KEY_SECRET_LENGTH, errors),
+    previousWorkerKeySecret: readOptionalSecret(
+      source,
+      "WORKER_KEY_SECRET_PREVIOUS",
+      MINIMUM_WORKER_KEY_SECRET_LENGTH,
+      errors,
+    ),
     logLevel: readLogLevel(source, errors),
   };
+
+  if (environment.previousWorkerKeySecret !== undefined && environment.workerKeySecret === undefined) {
+    errors.push("WORKER_KEY_SECRET_PREVIOUS requires WORKER_KEY_SECRET");
+  }
 
   return errors.length > 0 ? { ok: false, errors } : { ok: true, environment };
 };

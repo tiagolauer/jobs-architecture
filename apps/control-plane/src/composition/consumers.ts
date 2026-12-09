@@ -37,6 +37,7 @@ export type ConsumerDependencies = Readonly<{
   repositories: ControlPlaneRepositories;
   metrics: PrometheusMetrics;
   workerKeySecret: string | undefined;
+  previousWorkerKeySecret: string | undefined;
   leaseDurationMs: number | undefined;
 }>;
 
@@ -50,6 +51,7 @@ export const subscribeConsumers = async ({
   repositories,
   metrics,
   workerKeySecret,
+  previousWorkerKeySecret,
   leaseDurationMs,
 }: ConsumerDependencies): Promise<readonly Unsubscribe[]> => {
   const {
@@ -82,6 +84,7 @@ export const subscribeConsumers = async ({
   };
   const authenticateWorkerMessage = createWorkerMessageAuthenticator({
     signingSecret: workerKeySecret,
+    previousSigningSecret: previousWorkerKeySecret,
     workerKeyRepository,
     belongsToAnotherProject: async (executionId, projectId) => {
       const execution = await executionRepository.findById(executionId);

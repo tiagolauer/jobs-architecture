@@ -57,6 +57,21 @@ describe("loadEnvironment", () => {
     });
   });
 
+  it("accepts a previous worker key secret only next to a current one", () => {
+    const workerKeySecret = "test-worker-key-secret-0123456789abcdef";
+    const previousWorkerKeySecret = "test-previous-worker-key-secret-01234567";
+
+    expect(loadEnvironment({
+      ...required,
+      WORKER_KEY_SECRET: workerKeySecret,
+      WORKER_KEY_SECRET_PREVIOUS: previousWorkerKeySecret,
+    })).toMatchObject({ ok: true, environment: { workerKeySecret, previousWorkerKeySecret } });
+    expect(loadEnvironment({ ...required, WORKER_KEY_SECRET_PREVIOUS: previousWorkerKeySecret })).toEqual({
+      ok: false,
+      errors: ["WORKER_KEY_SECRET_PREVIOUS requires WORKER_KEY_SECRET"],
+    });
+  });
+
   it("reports every invalid variable at once", () => {
     expect(loadEnvironment({
       RABBITMQ_URL: " ",

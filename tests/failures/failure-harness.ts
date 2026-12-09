@@ -113,6 +113,7 @@ const startControlPlane = async (
     adminToken: ADMIN_TOKEN,
     metricsToken: undefined,
     workerKeySecret: undefined,
+    previousWorkerKeySecret: undefined,
     retentionDays: OPERATIONAL_RETENTION_DAYS,
     jobRetentionDays: 0,
     dispatchRedeliverySeconds: 0,

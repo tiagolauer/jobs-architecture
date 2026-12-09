@@ -4,6 +4,7 @@ import { createServer } from "node:net";
 import { fileURLToPath } from "node:url";
 import {
   createTestBackends,
+  type TestBackends,
   type TestPostgres,
   type TestRabbitMq,
 } from "../../packages/testing/src/index.js";
@@ -24,12 +25,21 @@ export type ApiRequest = <Body>(
   headers?: Readonly<Record<string, string>>,
 ) => Promise<ApiResponse<Body>>;
 
+type ServerEnvironment = Readonly<Record<string, string>>;
+
 export type ControlPlaneProcess = Readonly<{
   postgres: TestPostgres;
   rabbitMq: TestRabbitMq;
   request: ApiRequest;
   terminate: () => Promise<number | null>;
+  restart: (environment: ServerEnvironment) => Promise<void>;
   stop: () => Promise<void>;
+}>;
+
+type ServerProcess = Readonly<{
+  request: ApiRequest;
+  terminate: () => Promise<number | null>;
+  kill: () => Promise<void>;
 }>;
 
 export const waitFor = async <T>(action: () => Promise<T | undefined>, description: string): Promise<T> => {
@@ -64,16 +74,33 @@ const findFreePort = (): Promise<number> => new Promise((resolve, reject) => {
   });
 });
 
-export const startControlPlaneProcess = async (
-  environment: Readonly<Record<string, string>>,
-): Promise<ControlPlaneProcess> => {
-  if (!existsSync(SERVER_ENTRY)) {
-    throw new Error("apps/control-plane/dist/server.js is missing. Run pnpm build before this test.");
-  }
+const requestAgainst = (baseUrl: string): ApiRequest => async <Body>(
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+  headers: Readonly<Record<string, string>> = {},
+): Promise<ApiResponse<Body>> => {
+  const response = await fetch(`${baseUrl}${path}`, {
+    method,
+    headers: {
+      ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
+      ...(payload === undefined ? {} : { "content-type": "application/json" }),
+      ...headers,
+    },
+    body: payload === undefined ? undefined : JSON.stringify(payload),
+  });
+  const text = await response.text();
+  const isJson = response.headers.get("content-type")?.includes("application/json") ?? false;
 
-  const { postgres, rabbitMq } = await createTestBackends();
+  return { status: response.status, body: (isJson ? JSON.parse(text) : text) as Body };
+};
+
+const startServer = async (
+  { postgres, rabbitMq }: TestBackends,
+  environment: ServerEnvironment,
+): Promise<ServerProcess> => {
   const port = await findFreePort();
-  const baseUrl = `http://127.0.0.1:${port}`;
   const serverOutput: string[] = [];
   const server = spawn(process.execPath, [SERVER_ENTRY], {
     env: {
@@ -92,34 +119,12 @@ export const startControlPlaneProcess = async (
   const exited = new Promise<number | null>((resolve) => {
     server.once("exit", (code) => resolve(code));
   });
-  const request: ApiRequest = async <Body>(
-    method: string,
-    path: string,
-    token?: string,
-    payload?: unknown,
-    headers: Readonly<Record<string, string>> = {},
-  ): Promise<ApiResponse<Body>> => {
-    const response = await fetch(`${baseUrl}${path}`, {
-      method,
-      headers: {
-        ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
-        ...(payload === undefined ? {} : { "content-type": "application/json" }),
-        ...headers,
-      },
-      body: payload === undefined ? undefined : JSON.stringify(payload),
-    });
-    const text = await response.text();
-    const isJson = response.headers.get("content-type")?.includes("application/json") ?? false;
-
-    return { status: response.status, body: (isJson ? JSON.parse(text) : text) as Body };
-  };
-  const stop = async (): Promise<void> => {
+  const request = requestAgainst(`http://127.0.0.1:${port}`);
+  const kill = async (): Promise<void> => {
     if (server.exitCode === null) {
       server.kill("SIGKILL");
       await exited;
     }
-    await rabbitMq.stop();
-    await postgres.stop();
   };
 
   try {
@@ -133,19 +138,48 @@ export const startControlPlaneProcess = async (
       return ready?.status === 200 ? ready : undefined;
     }, "server readiness");
   } catch (error) {
-    await stop();
+    await kill();
     throw error;
   }
 
   return {
-    postgres,
-    rabbitMq,
     request,
     terminate: async () => {
       server.kill("SIGTERM");
 
       return exited;
     },
-    stop,
+    kill,
+  };
+};
+
+export const startControlPlaneProcess = async (environment: ServerEnvironment): Promise<ControlPlaneProcess> => {
+  if (!existsSync(SERVER_ENTRY)) {
+    throw new Error("apps/control-plane/dist/server.js is missing. Run pnpm build before this test.");
+  }
+
+  const backends = await createTestBackends();
+  const stopBackends = async (): Promise<void> => {
+    await backends.rabbitMq.stop();
+    await backends.postgres.stop();
+  };
+  let current = await startServer(backends, environment).catch(async (error: unknown) => {
+    await stopBackends();
+    throw error;
+  });
+
+  return {
+    postgres: backends.postgres,
+    rabbitMq: backends.rabbitMq,
+    request: <Body>(...args: Parameters<ApiRequest>) => current.request<Body>(...args),
+    terminate: () => current.terminate(),
+    restart: async (nextEnvironment) => {
+      await current.terminate();
+      current = await startServer(backends, nextEnvironment);
+    },
+    stop: async () => {
+      await current.kill();
+      await stopBackends();
+    },
   };
 };
