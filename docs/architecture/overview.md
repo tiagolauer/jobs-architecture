@@ -16,9 +16,11 @@ This document describes the system as implemented through Milestone 4 and the op
 | Retry Coordinator | Creates the next attempt when a retry becomes due and its queue has a free slot. |
 | Lease Reaper | Marks Executions with expired leases as abandoned and applies the retry policy. |
 | Dispatch Redelivery | Requests a dispatched Execution again when no worker started it within the configured interval. |
+| Schedule Coordinator | Creates the Job of each due recurring schedule through the idempotent path and advances the schedule. |
+| Dead-letter intake | Moves rejected messages from RabbitMQ into PostgreSQL and fails Executions whose request a worker could not read. |
 | Outbox | Commits outgoing execution and cancellation requests with domain state and publishes them later. |
 | Inbox | Deduplicates consumed integration messages in the state-change transaction. |
-| Retention Sweeper | Deletes old published Outbox rows, processed Inbox rows and events of finished Jobs. |
+| Retention Sweeper | Deletes old published Outbox rows, processed Inbox rows, stored dead letters and events of finished Jobs, and finished Jobs when job retention is set. |
 | Observability | Serves readiness, Prometheus metrics read from PostgreSQL, and structured logs. |
 | RabbitMQ adapters | Route persistent protocol messages, reconnect subscriptions and dead-letter rejected deliveries. |
 | Worker runtime | Registers handlers, asks the control plane to accept each start before running it, heartbeats, enforces timeouts, honours cancellation and drain, and reports results. |
@@ -59,7 +61,7 @@ A `retrying` Job can also be cancelled directly while it waits for its next atte
 
 ## Module boundaries
 
-Feature modules are organized into `domain`, `application`, `http`, and `infrastructure` directories. Domain policy does not import RabbitMQ or PostgreSQL implementations. The composition root validates the environment, creates adapters, applies migrations, registers consumers, starts the background coordinators and closes them in order on `SIGTERM` or `SIGINT`.
+Feature modules are organized into `domain`, `application`, `http`, and `infrastructure` directories. Domain policy does not import RabbitMQ or PostgreSQL implementations. `src/composition/` is the single composition root: it creates the adapters, applies migrations, registers consumers, builds the background processes and the HTTP app, and closes them in order. `server.ts` validates the environment, calls it and handles `SIGTERM` and `SIGINT`. The integration-level tests call the same function; see [ADR 034](../adr/034-single-composition-root.md).
 
 ```text
 HTTP and messaging adapters
@@ -83,13 +85,13 @@ See [Execution semantics](execution-semantics.md) for the exact guarantees and r
 
 | Concern | Mechanism |
 | --- | --- |
-| Authentication | Admin token from the environment; one hashed API key per project. |
+| Authentication | Admin token from the environment; several hashed API keys per project; optional signed worker messages per project. |
 | Backpressure | Per-queue concurrency enforced at dispatch; optional per-worker concurrency. |
 | Incident controls | Queue pause and resume, Job cancellation, remote worker drain. |
 | Health | `/health/live`, `/health/ready` (PostgreSQL and RabbitMQ). |
-| Metrics | `/metrics`: unfinished Jobs per queue and status, pending Outbox events and age, online workers, HTTP latency. |
+| Metrics | `/metrics`, optionally behind a token: unfinished Jobs per queue and status, pending Outbox events and age, online workers, stored dead letters, HTTP latency, finished Executions, run time and start latency. |
 | Rejected messages | Copied to the `runner.dead-letter` queue with reason and source, then moved by the control plane into the `dead_letters` table. |
-| Table growth | Retention Sweeper for Outbox, Inbox and Job events. Jobs and Executions are kept. |
+| Table growth | Retention Sweeper for Outbox, Inbox, dead letters and Job events. Finished Jobs are deleted only when `JOB_RETENTION_DAYS` is set. |
 
 ## Decisions
 
