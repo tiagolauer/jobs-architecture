@@ -1,0 +1,134 @@
+import { buildApp } from "../app.js";
+import { createExecutionCoordinator } from "../executions/application/execution-coordinator.js";
+import { controlPlaneMigrations } from "../migrations.js";
+import { PostgresPlatformStateReader } from "../observability/infrastructure/postgres-platform-state-reader.js";
+import { PrometheusMetrics } from "../observability/infrastructure/prometheus-metrics.js";
+import { createProjectApiKeyLookup } from "../projects/application/find-project-by-api-key.js";
+import { createDatabase } from "../shared/database/factory.js";
+import { migrate } from "../shared/database/migrate.js";
+import type { Database } from "../shared/database/types.js";
+import { RabbitMqMessageBus } from "../shared/messaging/rabbitmq-message-bus.js";
+import { createBackgroundProcesses, inStartOrder, type ControlPlaneProcesses } from "./background-processes.js";
+import { subscribeConsumers } from "./consumers.js";
+import {
+  ALL_BACKGROUND_PROCESSES,
+  type ControlPlaneSettings,
+  type ControlPlaneTuning,
+} from "./control-plane-settings.js";
+import { createRepositories, type ControlPlaneRepositories } from "./repositories.js";
+
+export type ControlPlane = Readonly<{
+  app: ReturnType<typeof buildApp>;
+  database: Database;
+  messageBus: RabbitMqMessageBus;
+  repositories: ControlPlaneRepositories;
+  processes: ControlPlaneProcesses;
+  start: () => void;
+  close: () => Promise<void>;
+}>;
+
+type AssemblyInput = Readonly<{
+  database: Database;
+  messageBus: RabbitMqMessageBus;
+  settings: ControlPlaneSettings;
+  tuning: ControlPlaneTuning;
+}>;
+
+const assemble = async ({ database, messageBus, settings, tuning }: AssemblyInput): Promise<ControlPlane> => {
+  const repositories = createRepositories(database);
+  const metrics = new PrometheusMetrics({ stateReader: new PostgresPlatformStateReader(database) });
+  const unsubscribers = await subscribeConsumers({
+    database,
+    messageBus,
+    repositories,
+    metrics,
+    workerKeySecret: settings.workerKeySecret,
+    leaseDurationMs: tuning.leaseDurationMs,
+  });
+  const processes = createBackgroundProcesses({
+    database,
+    messageBus,
+    repositories,
+    settings,
+    pollIntervalMs: tuning.pollIntervalMs,
+  });
+  const enabledProcesses = new Set(tuning.backgroundProcesses ?? ALL_BACKGROUND_PROCESSES);
+  const app = buildApp({
+    ...repositories,
+    messageBus,
+    workerKeys: { signingSecret: settings.workerKeySecret, workerKeyRepository: repositories.workerKeyRepository },
+    auth: {
+      adminToken: settings.adminToken,
+      findProjectIdByApiKey: createProjectApiKeyLookup(repositories.projectApiKeyRepository),
+    },
+    observability: {
+      metrics,
+      metricsToken: settings.metricsToken,
+      readinessChecks: [
+        {
+          name: "postgres",
+          check: async () => {
+            await database.query("SELECT 1");
+          },
+        },
+        {
+          name: "rabbitmq",
+          check: async () => {
+            if (!messageBus.isConnected()) {
+              throw new Error("RabbitMQ connection is not established");
+            }
+          },
+        },
+      ],
+    },
+    logger: { level: settings.logLevel },
+    executionCoordinator: createExecutionCoordinator(repositories),
+  });
+
+  app.addHook("onClose", async () => {
+    for (const [, process] of [...inStartOrder(processes)].reverse()) {
+      await process?.stop();
+    }
+
+    for (const unsubscribe of [...unsubscribers].reverse()) {
+      await unsubscribe();
+    }
+
+    await messageBus.close();
+    await database.end();
+  });
+
+  return {
+    app,
+    database,
+    messageBus,
+    repositories,
+    processes,
+    start: () => {
+      for (const [name, process] of inStartOrder(processes)) {
+        if (enabledProcesses.has(name)) {
+          process?.start();
+        }
+      }
+    },
+    close: () => app.close(),
+  };
+};
+
+export const createControlPlane = async (
+  settings: ControlPlaneSettings,
+  tuning: ControlPlaneTuning = {},
+): Promise<ControlPlane> => {
+  const database = createDatabase({ connectionString: settings.databaseUrl });
+  let messageBus: RabbitMqMessageBus | undefined;
+
+  try {
+    await migrate(database, controlPlaneMigrations);
+    messageBus = await RabbitMqMessageBus.connect({ ...tuning.messageBus, url: settings.rabbitMqUrl });
+
+    return await assemble({ database, messageBus, settings, tuning });
+  } catch (error) {
+    await Promise.allSettled([messageBus?.close(), database.end()]);
+    throw error;
+  }
+};
