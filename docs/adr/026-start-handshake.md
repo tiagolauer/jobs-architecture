@@ -4,6 +4,8 @@
 
 Accepted
 
+Extended by [ADR 039](039-two-way-signatures-and-protocol-revision-refusal.md): the handshake now rejects starts from registered workers on another protocol revision.
+
 ## Context
 
 A worker used to publish `execution.started`, acknowledge the request and run the handler at once. The control plane learned about the start afterwards and had no say in it. Three problems came from that:

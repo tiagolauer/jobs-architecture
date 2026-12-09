@@ -12,13 +12,13 @@ Issues and pull requests are welcome. There is no support commitment. To report 
 
 ## What it does
 
-- Submits immediate, delayed or recurring jobs, with idempotency keys and a per-job priority.
+- Submits immediate, delayed or recurring jobs, with idempotency keys and a per-job priority. Recurring schedules run in any IANA time zone, can be edited in place and can skip a run while the previous one is still going.
 - Retries with fixed or exponential backoff and jitter, up to a per-queue or per-job attempt limit.
 - Detects crashed workers through heartbeat-renewed leases and retries their work with a higher fencing token.
 - Enforces a per-queue concurrency limit, execution timeouts and cooperative cancellation.
 - Lets operators pause and resume queues and drain workers.
-- Authenticates every API call with an admin token or a per-project API key, and can require workers to sign what they publish with a per-project key.
-- Exposes health probes and Prometheus metrics, dead-letters rejected messages and trims operational tables.
+- Authenticates every API call with an admin token or a per-project API key, and can sign broker traffic in both directions with a per-project worker key.
+- Exposes health probes and Prometheus metrics, keeps rejected messages for inspection and replay, and trims operational tables.
 
 ## Repository layout
 
@@ -96,7 +96,8 @@ docker compose -f infra/docker/compose.yaml --profile app up -d --build
 | `RABBITMQ_URL` | required | RabbitMQ connection string. |
 | `ADMIN_TOKEN` | required | Bearer token for administrative access. At least 32 characters. |
 | `METRICS_TOKEN` | unset | When set, `GET /metrics` requires it as a bearer token. At least 32 characters. |
-| `WORKER_KEY_SECRET` | unset | Master secret from which per-project worker keys are derived. At least 32 characters. Without it workers cannot be required to sign their messages. |
+| `WORKER_KEY_SECRET` | unset | Master secret from which per-project worker keys are derived. At least 32 characters. Without it no message is signed in either direction. |
+| `WORKER_KEY_SECRET_PREVIOUS` | unset | The master secret being retired. Keys derived from it are still accepted and still used to sign, but no new key is issued from it. Requires `WORKER_KEY_SECRET`. See [rotating the master secret](#rotating-the-worker-key-master-secret). |
 | `PORT` | `3000` | HTTP port. |
 | `LOG_LEVEL` | `info` | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent`. |
 | `RETENTION_DAYS` | `7` | Age after which published outbox rows, processed inbox rows, stored dead letters and events of finished jobs are deleted. `0` disables the sweeper. |
@@ -111,18 +112,18 @@ Invalid configuration stops the process at startup with every problem listed.
 | Variable | Purpose |
 | --- | --- |
 | `RUNNER_API_URL` | Control plane URL. Defaults to `http://localhost:3000`. |
-| `RUNNER_ADMIN_TOKEN` | Used for `projects create` and `projects list`, and for project commands when no API key is set. |
+| `RUNNER_ADMIN_TOKEN` | Used for `projects create`, `projects list` and the `dead-letters` commands, and for project commands when no API key is set. |
 | `RUNNER_API_KEY` | Project API key used for every project-scoped command. |
 
-Run `runner` without arguments for the full command list.
+The CLI covers projects, API keys, the worker key, queues (including `queues update`), jobs, schedules, dead letters (`list` with filters and `replay`) and workers. Run `runner` without arguments for the full command list.
 
 ### Worker
 
-`createWorker` reads `RABBITMQ_URL` unless a transport is injected, and signs every message it publishes when given `workerKey` or `RUNNER_WORKER_KEY`. `concurrency` bounds the handlers one process runs at a time; without it the process runs every delivery it receives and relies on the queue limit. The example worker reads it from `WORKER_CONCURRENCY`.
+`createWorker` reads `RABBITMQ_URL` unless a transport is injected. Given `workerKey` or `RUNNER_WORKER_KEY`, it signs every message it publishes and dead-letters, unread, any message from the control plane that is not signed with that key. `concurrency` bounds the handlers one process runs at a time; without it the process runs every delivery it receives and relies on the queue limit. The example worker reads it from `WORKER_CONCURRENCY`.
 
 A handler receives the payload and a context with the execution and job ids, the attempt, the fencing token, an `AbortSignal` and, when the job was submitted with one, the caller's `traceparent`.
 
-A worker runs a handler only after the control plane accepts the start. `startDecisionTimeoutMs`, five seconds by default, is how long it waits before asking again.
+A worker runs a handler only after the control plane accepts the start. `startDecisionTimeoutMs`, five seconds by default, is how long it waits before asking again. The control plane refuses every start from a registered worker whose protocol revision differs from its own (currently 3), so upgrade workers and control planes together.
 
 ## HTTP API
 
@@ -147,15 +148,16 @@ All `/api` routes require `Authorization: Bearer <token>`. The admin token can c
 | `POST /api/v1/projects/:projectId/jobs/:jobId/cancel` | Cancel a pending, scheduled, retrying or queued job, or request cancellation of a running one. |
 | `GET /api/v1/projects/:projectId/jobs/:jobId/executions` | List the attempts of a job. |
 | `GET /api/v1/projects/:projectId/executions/:executionId` | Get one attempt. |
-| `POST`, `GET /api/v1/projects/:projectId/schedules` | Create or list recurring schedules. A schedule takes `name`, `queue`, `cron` (five fields, UTC), `type`, `payload` and the same `options` as a job. |
-| `GET`, `DELETE /api/v1/projects/:projectId/schedules/:scheduleId` | Get or delete a schedule. |
+| `POST`, `GET /api/v1/projects/:projectId/schedules` | Create or list recurring schedules. A schedule takes `name`, `queue`, `cron` (five fields), `type`, `payload`, the same `options` as a job, `timeZone` (IANA name, default `UTC`) and `overlapPolicy` (`allow`, the default, or `skip` to skip a run while the previous job is unfinished). |
+| `GET`, `PATCH`, `DELETE /api/v1/projects/:projectId/schedules/:scheduleId` | Get, change or delete a schedule. `PATCH` takes any field of the create body; the next run moves only when `cron` or `timeZone` changes. |
 | `POST /api/v1/projects/:projectId/schedules/:scheduleId/pause`, `/resume` | Stop or restart a schedule. Resuming continues from the present; missed runs are not replayed. |
-| `POST /api/v1/projects/:projectId/worker-key` | Issue a new worker key and return it. From then on the project's workers must sign their messages. The previous key stays valid until the next rotation. |
+| `POST /api/v1/projects/:projectId/worker-key` | Issue a new worker key and return it. From then on the project's workers must sign their messages, and the control plane signs what it sends them. The previous key stays valid until the next rotation. |
 | `GET /api/v1/projects/:projectId/worker-key` | Report whether worker signatures are required and the current key version. |
 | `GET /api/v1/projects/:projectId/workers` | List workers. Filter: `status` (`online`, `offline`). |
 | `GET /api/v1/projects/:projectId/workers/:workerId` | Get a worker, including the protocol revision it announced and whether it matches the control plane. |
 | `POST /api/v1/projects/:projectId/workers/:workerId/drain` | Ask a worker to finish its active work and stop. |
-| `GET /api/v1/dead-letters` | List the newest dead-lettered messages. Admin only. `limit` from 1 to 200, default 50. |
+| `GET /api/v1/dead-letters` | List dead-lettered messages, newest first. Admin only. Filters: `reason`, `messageType`, `projectId`, `since`. `limit` from 1 to 200, default 50. Each entry says whether it was `signed`; the signature itself is never returned. |
+| `POST /api/v1/dead-letters/:deadLetterId/replay` | Publish a stored message again with its original routing key, type and signature, and record when. Admin only. A message whose body was truncated on intake answers `409`. |
 
 Errors share one shape: `{ "error": { "code", "message", "requestId" } }`.
 
@@ -176,16 +178,27 @@ Metrics worth alerting on:
 - `runner_workers_online`: workers with a heartbeat in the last 30 seconds.
 - `runner_dead_letters{reason}`: rejected messages kept by the control plane. Any growth deserves a look.
 - `runner_http_request_duration_seconds`: API latency by route and status.
-- `runner_executions_finished_total{status}`, `runner_execution_duration_seconds{status}` and `runner_execution_start_delay_seconds`: throughput, run time and the wait between dispatch and start. They count executions a worker reported; abandoned leases are not included.
+- `runner_executions_finished_total{project_id,queue_id,status,source}`: finished executions. `source` is `worker_report`, `lease_expired` (the worker stopped renewing) or `undeliverable` (no worker could read the request). A rise in the last two is the alert worth having.
+- `runner_execution_duration_seconds{status}` and `runner_execution_start_delay_seconds`: run time and the wait between dispatch and start, for executions a worker reported.
 - `runner_start_decision_duration_seconds{decision}`: time the control plane takes to answer a start request.
 
-The last two groups are kept in the process: they reset on restart and each control plane instance reports its own.
+The execution and start-decision metrics are kept in the process: they reset on restart and each control plane instance reports its own.
 
-Messages a consumer rejects are copied to the RabbitMQ queue `runner.dead-letter` with their reason and source queue. The control plane drains that queue into PostgreSQL, where `GET /api/v1/dead-letters` lists them. If a worker could not read an execution request, the job behind it is marked dead instead of being redelivered forever. A `runner.dead-letter` depth that keeps growing means the control plane is not draining it.
+Messages a consumer rejects are copied to the RabbitMQ queue `runner.dead-letter` with their reason and source queue. The control plane drains that queue into PostgreSQL, where `GET /api/v1/dead-letters` lists them and `POST /api/v1/dead-letters/:id/replay` sends one again once its cause is fixed. If a worker could not read an execution request, the job behind it is marked dead instead of being redelivered forever. A `runner.dead-letter` depth that keeps growing means the control plane is not draining it.
 
 By default jobs and executions are never deleted: the retention sweeper only trims the outbox, the inbox, stored dead letters and events of finished jobs. Set `JOB_RETENTION_DAYS` to also delete finished jobs.
 
 All workers of a project consume a queue from one RabbitMQ queue, `work.{projectId}.{queue}`. Versions before this used `worker.{projectId}.{name}.{queue}`; delete those queues after upgrading, or they keep receiving copies nobody reads.
+
+### Rotating the worker key master secret
+
+Worker keys are derived from `WORKER_KEY_SECRET`, so replacing it changes every project's key. To rotate without stopping workers:
+
+1. Restart every control plane with the new value in `WORKER_KEY_SECRET` and the old one in `WORKER_KEY_SECRET_PREVIOUS`. Running workers keep working.
+2. For each project, issue a new worker key (`runner worker-key issue --project <id>`) and restart its workers with it.
+3. Restart the control planes without `WORKER_KEY_SECRET_PREVIOUS`. Anything still signed with a key from the old secret is dead-lettered as `unauthenticated`.
+
+`tests/e2e/worker-key-secret-rotation.test.ts` runs these three steps against the real server.
 
 ## Development
 
@@ -193,7 +206,7 @@ All workers of a project consume a queue from one RabbitMQ queue, `work.{project
 pnpm typecheck
 pnpm test            # unit, architecture and integration tests
 pnpm test:e2e        # builds, then runs tests/e2e, including the real server process
-pnpm test:failures   # worker crash, broker and database outages, control plane restart, two control planes, duplicates
+pnpm test:failures   # worker crash, broker and database outages (one longer than the lease), database restart, control plane restart, two control planes, duplicates
 pnpm test:load       # 300 jobs through two workers; prints throughput and start latency
 ```
 
@@ -212,12 +225,14 @@ Throughput was 10 jobs per second, with the control plane on its production poll
 
 ## Known limits
 
-- Worker signatures are opt-in per project and cover only what workers publish. Messages from the control plane to workers are not signed, and payloads are not encrypted, so a shared broker still needs its own permissions.
-- While no worker serves a queue, its dispatched jobs keep their concurrency slots. Requests are delivered again automatically, but only cancelling the jobs frees the slots.
+- Signatures are opt-in per project. They authenticate messages but do not encrypt them, so a shared broker still needs its own permissions.
+- While no worker serves a queue, its dispatched jobs keep their concurrency slots. Requests are delivered again automatically, but only cancelling the jobs frees the slots. The same holds for a queue served only by workers on another protocol revision: they are refused at every start.
 - Handlers do not start while the control plane is down: a worker waits for its start to be accepted.
 - Cancellation and timeouts are cooperative: a handler that ignores its `AbortSignal` keeps running.
-- Schedules run in UTC, are not edited in place and do not prevent overlap: a job that outlives its period does not stop the next one from being created.
+- A schedule with `overlapPolicy: skip` drops the runs it skips; there is no option to queue one run for after the current job.
+- Dead letters are replayed one at a time. There is no bulk replay.
 - Priority orders the pending jobs of one queue. It does not preempt running work, and a steady stream of high-priority jobs starves the rest.
+- Trace context is passed to handlers, but the control plane does not emit spans of its own.
 
 ## License
 

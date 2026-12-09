@@ -20,7 +20,8 @@ This document records the reliability guarantees implemented through Milestone 4
 | Concurrency limit | Yes. At most `concurrency` Jobs of a queue are `queued`, `running` or `cancelling` at once; the rest wait as `pending` and are released by priority, then in submission order. |
 | Pause and resume | Yes. A paused queue accepts submissions and dispatches nothing new; resume drains the backlog through the scheduler. |
 | Execution timeout | Cooperative. The worker aborts the handler's signal at the deadline and reports `TIMED_OUT`; lease expiry covers a worker that cannot run its timer. |
-| Start admission | Yes. A worker runs a handler only after the control plane accepts its `execution.started`. Starts for cancelled, finished or foreign Executions are rejected and never reach the handler. |
+| Start admission | Yes. A worker runs a handler only after the control plane accepts its `execution.started`. Starts for cancelled, finished or foreign Executions, and starts from a registered worker on another protocol revision, are rejected and never reach the handler. |
+| Message authentication | Opt-in per project. Once a project has a worker key, the control plane rejects unsigned worker messages, and a worker given the key rejects unsigned control plane messages. Both kinds of rejection are dead-lettered as `unauthenticated`. |
 | Lost dispatch recovery | Yes. A `dispatched` Execution that no worker starts is requested again every `DISPATCH_REDELIVERY_SECONDS`, without consuming an attempt. |
 | Cancellation | Immediate for `pending`, `scheduled`, `retrying` and `queued` Jobs. Cooperative for a running Job. |
 | Lease | Yes. A running Execution has a renewable lease, 30 seconds by default. |
@@ -66,7 +67,7 @@ Every dispatch path locks the queue row and, inside the same transaction, checks
 | `scheduled` | `scheduledAt` is in the future, or the queue is paused. | Scheduler Coordinator |
 | `retrying` | Backoff has not elapsed, or the queue is paused or full. | Retry Coordinator |
 
-A slot is taken at dispatch and released when the Job leaves `queued`, `running` or `cancelling`. A Job waiting for a retry does not hold a slot. A freed slot is filled on the next coordinator cycle, so admission after a completion can lag by up to one second.
+A slot is taken at dispatch and released when the Job leaves `queued`, `running` or `cancelling`. A Job waiting for a retry does not hold a slot. A freed slot is filled as soon as the change commits: a trigger sends `NOTIFY`, and the Scheduler Coordinator runs a pass ([ADR 036](../adr/036-postgres-notify-wake-ups.md)). If the notification is lost, for example while the listening connection reconnects, the one-second poll fills the slot instead.
 
 ## Duplicate handling
 
@@ -126,7 +127,9 @@ Heartbeat renewal requires the current worker ID, lease ID, and fencing token. A
 
 While the database refuses connections, the API answers `500` and every consumer fails before it changes anything. Worker reports are requeued after the one-second pause and stay in RabbitMQ, so nothing a worker finished is lost. When the database returns, the reports are applied through the Inbox as usual. The failure suite covers a report that arrives during the outage: it is applied once and the handler does not run again.
 
-The lease does not stop while the database is down. Heartbeats cannot renew it, and an outage longer than the lease lets the reaper abandon the Execution once it can run again, possibly before the late report is processed. The Job is then retried and the first report becomes a terminal conflict. This is the at-least-once window, not a new one.
+The lease does not stop while the database is down. Heartbeats cannot renew it, and an outage longer than the lease lets the reaper abandon the Execution once it can run again, possibly before the late report is processed. The Job is then retried and the first report becomes a terminal conflict. This is the at-least-once window, not a new one. The failure suite reproduces it: the first attempt ends `ABANDONED`, the handler runs a second time under a higher fencing token, and the late report does not overwrite the second attempt's result.
+
+A restart of the database process behaves like a short outage. The suite restarts the PostgreSQL container while a report is in flight; the control plane reconnects, applies the report once and answers readiness again.
 
 The connection pool reports a lost connection as a warning, whether it was idle in the pool or checked out by a transaction that was between queries, such as the Outbox publisher waiting for a broker confirm. The transaction fails, the pool replaces the connection, and the process keeps serving. Before both cases were handled, the same event ended the process.
 
@@ -152,3 +155,6 @@ Several control planes can share one database and broker. Dispatch, retry and le
 - [ADR 024: Operational Data Retention](../adr/024-operational-data-retention.md)
 - [ADR 026: Start Handshake Before the Handler Runs](../adr/026-start-handshake.md)
 - [ADR 027: Redelivery of Dispatched Executions](../adr/027-dispatch-redelivery.md)
+- [ADR 036: Wake Dispatch and the Outbox with PostgreSQL NOTIFY](../adr/036-postgres-notify-wake-ups.md)
+- [ADR 038: Dead-Letter Filters and Replay](../adr/038-dead-letter-filters-and-replay.md)
+- [ADR 039: Two-Way Signatures, Master Secret Rotation and Protocol Revision Refusal](../adr/039-two-way-signatures-and-protocol-revision-refusal.md)

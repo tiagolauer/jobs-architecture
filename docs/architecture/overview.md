@@ -16,8 +16,9 @@ This document describes the system as implemented through Milestone 4 and the op
 | Retry Coordinator | Creates the next attempt when a retry becomes due and its queue has a free slot. |
 | Lease Reaper | Marks Executions with expired leases as abandoned and applies the retry policy. |
 | Dispatch Redelivery | Requests a dispatched Execution again when no worker started it within the configured interval. |
-| Schedule Coordinator | Creates the Job of each due recurring schedule through the idempotent path and advances the schedule. |
-| Dead-letter intake | Moves rejected messages from RabbitMQ into PostgreSQL and fails Executions whose request a worker could not read. |
+| Schedule Coordinator | Creates the Job of each due recurring schedule through the idempotent path, in the schedule's time zone, skips the tick when the overlap policy says so, and advances the schedule. |
+| Notification listener | Holds a `LISTEN` connection to PostgreSQL and wakes the Scheduler Coordinator and the Outbox Publisher when a trigger reports new work or a freed slot. |
+| Dead-letter intake | Moves rejected messages from RabbitMQ into PostgreSQL, fails Executions whose request a worker could not read, and replays a stored message on request. |
 | Outbox | Commits outgoing execution and cancellation requests with domain state and publishes them later. |
 | Inbox | Deduplicates consumed integration messages in the state-change transaction. |
 | Retention Sweeper | Deletes old published Outbox rows, processed Inbox rows, stored dead letters and events of finished Jobs, and finished Jobs when job retention is set. |
@@ -85,12 +86,12 @@ See [Execution semantics](execution-semantics.md) for the exact guarantees and r
 
 | Concern | Mechanism |
 | --- | --- |
-| Authentication | Admin token from the environment; several hashed API keys per project; optional signed worker messages per project. |
+| Authentication | Admin token from the environment; several hashed API keys per project; optional per-project worker key that signs messages in both directions, with a master secret that can be rotated. |
 | Backpressure | Per-queue concurrency enforced at dispatch; optional per-worker concurrency. |
 | Incident controls | Queue pause and resume, Job cancellation, remote worker drain. |
 | Health | `/health/live`, `/health/ready` (PostgreSQL and RabbitMQ). |
-| Metrics | `/metrics`, optionally behind a token: unfinished Jobs per queue and status, pending Outbox events and age, online workers, stored dead letters, HTTP latency, finished Executions, run time and start latency. |
-| Rejected messages | Copied to the `runner.dead-letter` queue with reason and source, then moved by the control plane into the `dead_letters` table. |
+| Metrics | `/metrics`, optionally behind a token: unfinished Jobs per queue and status, pending Outbox events and age, online workers, stored dead letters, HTTP latency, finished Executions by project, queue, status and cause, run time and start latency. |
+| Rejected messages | Copied to the `runner.dead-letter` queue with reason and source, then moved by the control plane into the `dead_letters` table, where they can be filtered and replayed. |
 | Table growth | Retention Sweeper for Outbox, Inbox, dead letters and Job events. Finished Jobs are deleted only when `JOB_RETENTION_DAYS` is set. |
 
 ## Decisions
@@ -116,3 +117,16 @@ See [Execution semantics](execution-semantics.md) for the exact guarantees and r
 - [ADR 029: One Work Queue per Project Queue](../adr/029-shared-work-queues.md)
 - [ADR 024: Operational Data Retention](../adr/024-operational-data-retention.md)
 - [ADR 025: State-Derived Observability](../adr/025-state-derived-observability.md)
+- [ADR 026: Start Handshake Before the Handler Runs](../adr/026-start-handshake.md)
+- [ADR 027: Redelivery of Dispatched Executions](../adr/027-dispatch-redelivery.md)
+- [ADR 030: Job Priority and Job Retention](../adr/030-job-priority-and-retention.md)
+- [ADR 031: Recurring Schedules](../adr/031-recurring-schedules.md)
+- [ADR 032: Flow Metrics and Trace Context Propagation](../adr/032-flow-metrics-and-trace-context.md)
+- [ADR 033: Worker Message Signatures](../adr/033-worker-message-signatures.md)
+- [ADR 034: Single Composition Root](../adr/034-single-composition-root.md)
+- [ADR 035: Claim Rows with FOR NO KEY UPDATE](../adr/035-claim-rows-with-for-no-key-update.md)
+- [ADR 036: Wake Dispatch and the Outbox with PostgreSQL NOTIFY](../adr/036-postgres-notify-wake-ups.md)
+- [ADR 037: Schedule Time Zones, In-Place Edits and Overlap Policy](../adr/037-schedule-time-zones-edits-and-overlap.md)
+- [ADR 038: Dead-Letter Filters and Replay](../adr/038-dead-letter-filters-and-replay.md)
+- [ADR 039: Two-Way Signatures, Master Secret Rotation and Protocol Revision Refusal](../adr/039-two-way-signatures-and-protocol-revision-refusal.md)
+- [ADR 040: Count Finished Executions by Project, Queue and Cause](../adr/040-finished-execution-metrics-by-cause.md)

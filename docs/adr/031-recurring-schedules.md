@@ -4,6 +4,8 @@
 
 Accepted
 
+Amended by [ADR 037](037-schedule-time-zones-edits-and-overlap.md): schedules now take a time zone, can be edited in place and can skip a tick while the previous job runs.
+
 ## Context
 
 A Job could be delayed with `scheduledAt`, once. Anything periodic needed an external cron that called the API, which is one more deployable to keep alive and a second place where the schedule lives.

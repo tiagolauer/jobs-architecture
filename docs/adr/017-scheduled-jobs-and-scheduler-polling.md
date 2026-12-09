@@ -4,6 +4,8 @@
 
 Accepted
 
+Polling remains the safety net. Since [ADR 036](036-postgres-notify-wake-ups.md), PostgreSQL NOTIFY wakes the dispatch scheduler and the outbox publisher as soon as work appears.
+
 ## Context
 
 Callers can submit a Job with a future `scheduledAt`. The Job must survive restarts, must not reach a worker early, and must be dispatched exactly once even when several control plane instances run. The same mechanism is also needed for Jobs that stay `pending` because their queue is paused or at its concurrency limit.

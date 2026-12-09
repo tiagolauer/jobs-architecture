@@ -4,6 +4,8 @@
 
 Accepted
 
+Extended by [ADR 039](039-two-way-signatures-and-protocol-revision-refusal.md): control plane messages are signed too, and the master secret can be rotated without an outage.
+
 ## Context
 
 Workers never call the HTTP API. They talk to the control plane through RabbitMQ, and the control plane believed whatever arrived: a registration, a heartbeat or a report was attributed to the project named in the message. Anyone with credentials to the broker could register workers in another project, renew its leases or finish its Executions with a result of their choosing. ADR 022 recorded this as a limit and pointed at broker permissions.

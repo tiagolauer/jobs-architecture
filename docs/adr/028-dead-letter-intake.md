@@ -4,6 +4,8 @@
 
 Accepted
 
+Extended by [ADR 038](038-dead-letter-filters-and-replay.md) (filters and replay) and [ADR 040](040-finished-execution-metrics-by-cause.md) (undeliverable executions are counted).
+
 ## Context
 
 Rejected messages were copied to the RabbitMQ queue `runner.dead-letter` and stayed there. Nothing consumed the queue, so it grew without bound, and reading it meant broker tooling that not every operator has at hand.

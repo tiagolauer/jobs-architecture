@@ -4,6 +4,8 @@
 
 Accepted
 
+Amended by [ADR 040](040-finished-execution-metrics-by-cause.md): the finished-executions counter is labelled by project, queue and cause, and also counts executions no worker reported.
+
 ## Context
 
 ADR 025 gave the control plane gauges read from PostgreSQL at scrape time. They answer "what is waiting now" and cannot answer "how much finished in the last five minutes" or "how long does work take", because a state table has no rate and no distribution.
