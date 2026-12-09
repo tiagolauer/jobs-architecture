@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createServer } from "node:net";
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import { createTestRabbitMq, type TestRabbitMq } from "./rabbitmq.js";
 
@@ -8,10 +9,56 @@ export type TestPostgres = Readonly<{
   connectionString: string;
   interruptConnections: () => Promise<void>;
   restoreConnections: () => Promise<void>;
+  restart: () => Promise<void>;
   stop: () => Promise<void>;
 }>;
 
 const MAINTENANCE_DATABASE = "postgres";
+const POSTGRES_PORT = 5432;
+const READINESS_POLL_INTERVAL_MS = 200;
+const READINESS_TIMEOUT_MS = 60_000;
+
+const findFreePort = (): Promise<number> => new Promise((resolve, reject) => {
+  const probe = createServer();
+  probe.once("error", reject);
+  probe.listen(0, "127.0.0.1", () => {
+    const address = probe.address();
+    probe.close(() => {
+      if (address === null || typeof address === "string") {
+        reject(new Error("Could not allocate a free port"));
+        return;
+      }
+
+      resolve(address.port);
+    });
+  });
+});
+
+const waitUntilAcceptingConnections = async (container: StartedPostgreSqlContainer): Promise<void> => {
+  const deadline = Date.now() + READINESS_TIMEOUT_MS;
+
+  while (Date.now() < deadline) {
+    const probe = await container.exec([
+      "psql",
+      "-h",
+      "127.0.0.1",
+      "-U",
+      container.getUsername(),
+      "-d",
+      container.getDatabase(),
+      "-c",
+      "SELECT 1",
+    ]);
+
+    if (probe.exitCode === 0) {
+      return;
+    }
+
+    await new Promise<void>((resolve) => setTimeout(resolve, READINESS_POLL_INTERVAL_MS));
+  }
+
+  throw new Error("PostgreSQL did not accept connections after the restart");
+};
 
 const runAsAdministrator = async (container: StartedPostgreSqlContainer, statement: string): Promise<void> => {
   const result = await container.exec([
@@ -32,7 +79,10 @@ const runAsAdministrator = async (container: StartedPostgreSqlContainer, stateme
 };
 
 export const createTestPostgres = async (): Promise<TestPostgres> => {
-  const container = await new PostgreSqlContainer("postgres:17-alpine").start();
+  const hostPort = await findFreePort();
+  const container = await new PostgreSqlContainer("postgres:17-alpine")
+    .withExposedPorts({ container: POSTGRES_PORT, host: hostPort })
+    .start();
   const databaseName = container.getDatabase();
 
   return {
@@ -46,6 +96,10 @@ export const createTestPostgres = async (): Promise<TestPostgres> => {
     },
     restoreConnections: async () => {
       await runAsAdministrator(container, `ALTER DATABASE "${databaseName}" ALLOW_CONNECTIONS true`);
+    },
+    restart: async () => {
+      await container.restart();
+      await waitUntilAcceptingConnections(container);
     },
     stop: async () => {
       await container.stop();
