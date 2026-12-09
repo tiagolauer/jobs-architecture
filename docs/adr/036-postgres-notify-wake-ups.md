@@ -39,7 +39,7 @@ Far more machinery than two triggers for the same signal.
 
 - Each control plane holds one extra PostgreSQL connection outside the pool.
 - A job finishing in one instance wakes dispatch in all of them; every instance runs a pass and `SKIP LOCKED` keeps them apart. With many instances this is a burst of cheap, mostly empty passes.
-- The median dispatch-to-start delay in the load suite fell from about one second to about 200 ms. Throughput on a workstation went from about 10 to between 21 and 47 jobs per second across three runs, depending on what else the machine was doing; the README keeps the CI figure.
+- On the GitHub-hosted runner the load suite went from 10 to between 53.5 and 61.8 jobs per second across three runs, and the median dispatch-to-start delay fell from about one second to under 200 ms. A workstation busy with other containers gave between 21 and 47 jobs per second.
 - An integration test checks that each trigger fires on the right change and stays silent on others.
 
 ## Related

@@ -218,10 +218,12 @@ One run of `pnpm test:load` on a GitHub-hosted runner, December 2026: 300 no-op 
 
 | | p50 | p95 | p99 | max |
 | --- | --- | --- | --- | --- |
-| Start handshake, as the worker sees it | 33 ms | 68 ms | 85 ms | 88 ms |
-| Dispatch to start | 1057 ms | 1154 ms | 1170 ms | 1193 ms |
+| Start handshake, as the worker sees it | 33 ms | 80 ms | 91 ms | 112 ms |
+| Dispatch to start | 186 ms | 282 ms | 303 ms | 305 ms |
 
-Throughput was 10 jobs per second, with the control plane on its production poll intervals. The handshake is not what bounds it. When a slot frees up, the next job waits for a pass of the dispatch scheduler and then for a pass of the outbox publisher, and both poll once a second. A slot therefore turns over about every two seconds. An earlier run reported 19.8 jobs per second because its harness shortened the scheduler interval to 25 ms. This is one sample on shared hardware, useful for proportions and not as a benchmark.
+Throughput was 56 jobs per second, with the control plane on its production settings. Two other runs of the same code on the same day gave 53.5 and 61.8.
+
+Before [ADR 036](docs/adr/036-postgres-notify-wake-ups.md) the same test gave 10 jobs per second and a median of about one second from dispatch to start: a freed slot waited for a pass of the dispatch scheduler and then a pass of the outbox publisher, each polling once a second. Both are now woken by PostgreSQL `NOTIFY` as soon as the change commits, and polling only catches what a notification missed. These are short runs on shared hardware, useful for proportions and not as a benchmark.
 
 ## Known limits
 
