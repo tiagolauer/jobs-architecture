@@ -17,6 +17,8 @@ const MAINTENANCE_DATABASE = "postgres";
 const POSTGRES_PORT = 5432;
 const READINESS_POLL_INTERVAL_MS = 200;
 const READINESS_TIMEOUT_MS = 60_000;
+const PORT_BIND_ATTEMPTS = 3;
+const PORT_CONFLICT_PATTERN = /address already in use|port is already allocated/i;
 
 const findFreePort = (): Promise<number> => new Promise((resolve, reject) => {
   const probe = createServer();
@@ -78,11 +80,27 @@ const runAsAdministrator = async (container: StartedPostgreSqlContainer, stateme
   }
 };
 
-export const createTestPostgres = async (): Promise<TestPostgres> => {
+const isPortConflict = (error: unknown): boolean =>
+  error instanceof Error && PORT_CONFLICT_PATTERN.test(error.message);
+
+const startPostgresContainer = async (attempt = 1): Promise<StartedPostgreSqlContainer> => {
   const hostPort = await findFreePort();
-  const container = await new PostgreSqlContainer("postgres:17-alpine")
-    .withExposedPorts({ container: POSTGRES_PORT, host: hostPort })
-    .start();
+
+  try {
+    return await new PostgreSqlContainer("postgres:17-alpine")
+      .withExposedPorts({ container: POSTGRES_PORT, host: hostPort })
+      .start();
+  } catch (error: unknown) {
+    if (attempt >= PORT_BIND_ATTEMPTS || !isPortConflict(error)) {
+      throw error;
+    }
+
+    return startPostgresContainer(attempt + 1);
+  }
+};
+
+export const createTestPostgres = async (): Promise<TestPostgres> => {
+  const container = await startPostgresContainer();
   const databaseName = container.getDatabase();
 
   return {
