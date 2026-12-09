@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { connect, type ChannelModel, type ConfirmChannel } from "amqplib";
 import { createDeadLetterHeaders, DEAD_LETTER_EXCHANGE, DeadLetterReason } from "@jobs-architecture/protocol";
-import { createTestPostgres, createTestRabbitMq, isDockerAvailable } from "@jobs-architecture/testing";
+import { createTestBackends, isDockerAvailable, type TestPostgres, type TestRabbitMq } from "@jobs-architecture/testing";
 import { buildApp } from "../../src/app.js";
 import { handleDeadLetter } from "../../src/dead-letters/application/handle-dead-letter.js";
 import { PostgresDeadLetterRepository } from "../../src/dead-letters/infrastructure/postgres-dead-letter-repository.js";
@@ -56,8 +56,8 @@ const waitFor = async <TValue>(read: () => Promise<TValue | undefined>): Promise
 
 describeDocker("dead-letter intake", () => {
   let database: Database | undefined;
-  let postgres: Awaited<ReturnType<typeof createTestPostgres>> | undefined;
-  let rabbitMq: Awaited<ReturnType<typeof createTestRabbitMq>> | undefined;
+  let postgres: TestPostgres | undefined;
+  let rabbitMq: TestRabbitMq | undefined;
   let messageBus: RabbitMqMessageBus | undefined;
   let observer: ChannelModel | undefined;
   let channel: ConfirmChannel;
@@ -72,7 +72,7 @@ describeDocker("dead-letter intake", () => {
   let failuresBeforeSuccess = 0;
 
   beforeAll(async () => {
-    [postgres, rabbitMq] = await Promise.all([createTestPostgres(), createTestRabbitMq()]);
+    ({ postgres, rabbitMq } = await createTestBackends());
     database = createDatabase({ connectionString: postgres.connectionString });
     await migrate(database, controlPlaneMigrations);
     const projectRepository = new PostgresProjectRepository(database);

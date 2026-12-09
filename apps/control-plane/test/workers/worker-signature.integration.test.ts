@@ -9,7 +9,7 @@ import {
   workerRegisteredSchema,
   type WorkerRegisteredMessage,
 } from "@jobs-architecture/protocol";
-import { createTestPostgres, createTestRabbitMq, isDockerAvailable } from "@jobs-architecture/testing";
+import { createTestBackends, isDockerAvailable, type TestPostgres, type TestRabbitMq } from "@jobs-architecture/testing";
 import { RabbitMqWorkerTransport } from "../../../../packages/worker/src/transport.js";
 import { buildApp } from "../../src/app.js";
 import { PostgresJobRepository } from "../../src/jobs/infrastructure/postgres-job-repository.js";
@@ -56,8 +56,8 @@ const waitFor = async <TValue>(read: () => Promise<TValue | undefined>): Promise
 
 describeDocker("worker message signatures", () => {
   let database: Database | undefined;
-  let postgres: Awaited<ReturnType<typeof createTestPostgres>> | undefined;
-  let rabbitMq: Awaited<ReturnType<typeof createTestRabbitMq>> | undefined;
+  let postgres: TestPostgres | undefined;
+  let rabbitMq: TestRabbitMq | undefined;
   let messageBus: RabbitMqMessageBus | undefined;
   let observer: ChannelModel | undefined;
   let channel: Channel;
@@ -69,7 +69,7 @@ describeDocker("worker message signatures", () => {
   const transports: RabbitMqWorkerTransport[] = [];
 
   beforeAll(async () => {
-    [postgres, rabbitMq] = await Promise.all([createTestPostgres(), createTestRabbitMq()]);
+    ({ postgres, rabbitMq } = await createTestBackends());
     database = createDatabase({ connectionString: postgres.connectionString });
     await migrate(database, controlPlaneMigrations);
     const projectRepository = new PostgresProjectRepository(database);

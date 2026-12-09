@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
+import { createTestRabbitMq, type TestRabbitMq } from "./rabbitmq.js";
 
 export * from "./rabbitmq.js";
 
@@ -50,6 +51,29 @@ export const createTestPostgres = async (): Promise<TestPostgres> => {
       await container.stop();
     },
   };
+};
+
+export type TestBackends = Readonly<{
+  postgres: TestPostgres;
+  rabbitMq: TestRabbitMq;
+}>;
+
+export const createTestBackends = async (): Promise<TestBackends> => {
+  const [postgres, rabbitMq] = await Promise.allSettled([createTestPostgres(), createTestRabbitMq()]);
+
+  if (postgres.status === "fulfilled" && rabbitMq.status === "fulfilled") {
+    return { postgres: postgres.value, rabbitMq: rabbitMq.value };
+  }
+
+  await Promise.allSettled([
+    postgres.status === "fulfilled" ? postgres.value.stop() : undefined,
+    rabbitMq.status === "fulfilled" ? rabbitMq.value.stop() : undefined,
+  ]);
+  const failures = [postgres, rabbitMq]
+    .filter((result): result is PromiseRejectedResult => result.status === "rejected")
+    .map(({ reason }) => reason);
+
+  throw new AggregateError(failures, "Test backends did not start");
 };
 
 export const isDockerAvailable = (): boolean => {
