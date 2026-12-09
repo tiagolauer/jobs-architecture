@@ -65,3 +65,34 @@ describe("parseCronExpression", () => {
     expect(next("  0   12 * * *  ", "2026-12-08T12:00:00.000Z")).toBe("2026-12-09T12:00:00.000Z");
   });
 });
+
+const nextIn = (cron: string, timeZone: string, after: string): string =>
+  nextCronOccurrence(parseCronExpression(cron), new Date(after), timeZone).toISOString();
+
+describe("nextCronOccurrence in a time zone", () => {
+  it("reads the fields as wall-clock time in the zone, across the daylight saving change", () => {
+    expect(nextIn("0 9 * * *", "America/New_York", "2026-03-06T15:00:00.000Z")).toBe("2026-03-07T14:00:00.000Z");
+    expect(nextIn("0 9 * * *", "America/New_York", "2026-03-07T15:00:00.000Z")).toBe("2026-03-08T13:00:00.000Z");
+    expect(nextIn("0 0 * * *", "America/Sao_Paulo", "2026-12-09T12:00:00.000Z")).toBe("2026-12-10T03:00:00.000Z");
+  });
+
+  it("uses the zone's calendar day for day-of-week and day-of-month fields", () => {
+    expect(nextIn("0 0 * * 1", "Asia/Tokyo", "2026-12-08T00:00:00.000Z")).toBe("2026-12-13T15:00:00.000Z");
+    expect(nextIn("0 0 1 * *", "Pacific/Auckland", "2026-12-08T00:00:00.000Z")).toBe("2026-12-31T11:00:00.000Z");
+  });
+
+  it("skips a wall-clock time that the spring change removes", () => {
+    expect(nextIn("30 2 * * *", "America/New_York", "2026-03-07T08:00:00.000Z")).toBe("2026-03-09T06:30:00.000Z");
+  });
+
+  it("runs a wall-clock time that the autumn change repeats only once", () => {
+    const first = nextIn("30 1 * * *", "America/New_York", "2026-10-31T12:00:00.000Z");
+
+    expect(first).toBe("2026-11-01T05:30:00.000Z");
+    expect(nextIn("30 1 * * *", "America/New_York", first)).toBe("2026-11-02T06:30:00.000Z");
+  });
+
+  it("does not skip the start of the day after the spring change", () => {
+    expect(nextIn("15 0 * * 1", "America/New_York", "2026-03-08T05:00:00.000Z")).toBe("2026-03-09T04:15:00.000Z");
+  });
+});

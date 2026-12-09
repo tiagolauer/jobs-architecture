@@ -1,8 +1,9 @@
 import type { JobRepository } from "../../jobs/application/job-repository.js";
 import { hashJobRequest } from "../../jobs/application/job-request-hash.js";
 import { createJob } from "../../jobs/domain/job.js";
+import { TERMINAL_JOB_STATUSES } from "../../jobs/domain/job-status.js";
 import type { QueueLookup } from "../../queues/application/queue-lookup.js";
-import { nextRunAfter, scheduleRunIdempotencyKey, type Schedule } from "../domain/schedule.js";
+import { nextRunAfter, OverlapPolicy, scheduleRunIdempotencyKey, type Schedule } from "../domain/schedule.js";
 import type { ScheduleRepository } from "./schedule-repository.js";
 
 const DEFAULT_POLL_INTERVAL_MS = 5_000;
@@ -10,7 +11,7 @@ const DEFAULT_BATCH_SIZE = 100;
 
 export type ScheduleCoordinatorInput = Readonly<{
   scheduleRepository: Pick<ScheduleRepository, "findDue" | "advance">;
-  jobRepository: Pick<JobRepository, "createIdempotently">;
+  jobRepository: Pick<JobRepository, "createIdempotently" | "findByJobId">;
   queueLookup: QueueLookup;
   pollIntervalMs?: number;
   batchSize?: number;
@@ -60,16 +61,38 @@ export class ScheduleCoordinator {
     await this.activeRun;
   }
 
+  private async previousRunIsActive(schedule: Schedule): Promise<boolean> {
+    if (schedule.overlapPolicy !== OverlapPolicy.SKIP || schedule.lastJobId === null) {
+      return false;
+    }
+
+    const previous = await this.input.jobRepository.findByJobId(schedule.lastJobId);
+
+    return previous !== undefined && !TERMINAL_JOB_STATUSES.includes(previous.status);
+  }
+
   private async fire(schedule: Schedule, now: Date): Promise<boolean> {
     const queue = await this.input.queueLookup.getById(schedule.projectId, schedule.queueId);
-    const nextRun = nextRunAfter(schedule.cron, now);
+    const nextRun = nextRunAfter(schedule.cron, now, schedule.timeZone);
 
     if (!queue) {
       throw new Error(`Queue not found for schedule ${schedule.id}: ${schedule.queueId}`);
     }
 
     if (!nextRun.ok) {
-      throw new Error(`Stored schedule ${schedule.id} has an invalid cron expression`);
+      throw new Error(`Stored schedule ${schedule.id} has an invalid ${nextRun.error}`);
+    }
+
+    if (await this.previousRunIsActive(schedule)) {
+      await this.input.scheduleRepository.advance({
+        outcome: "skipped",
+        scheduleId: schedule.id,
+        expectedNextRunAt: schedule.nextRunAt,
+        nextRunAt: nextRun.nextRunAt,
+        skippedAt: now.toISOString(),
+      });
+
+      return false;
     }
 
     const job = createJob({
@@ -96,10 +119,12 @@ export class ScheduleCoordinator {
     }
 
     await this.input.scheduleRepository.advance({
+      outcome: "fired",
       scheduleId: schedule.id,
       expectedNextRunAt: schedule.nextRunAt,
       nextRunAt: nextRun.nextRunAt,
       lastRunAt: now.toISOString(),
+      lastJobId: created.job.id,
     });
 
     return created.created;

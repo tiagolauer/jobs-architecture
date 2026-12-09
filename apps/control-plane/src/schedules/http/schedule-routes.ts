@@ -17,9 +17,10 @@ import {
   listProjectSchedules,
   removeProjectSchedule,
   setProjectScheduleEnabled,
+  updateProjectSchedule,
 } from "../application/manage-schedules.js";
 import type { ScheduleRepository } from "../application/schedule-repository.js";
-import type { Schedule } from "../domain/schedule.js";
+import { OVERLAP_POLICIES, type OverlapPolicy, type Schedule } from "../domain/schedule.js";
 
 type ProjectParams = Readonly<{ projectId: string }>;
 
@@ -29,10 +30,14 @@ type CreateScheduleBody = Readonly<{
   name: string;
   queue: string;
   cron: string;
+  timeZone?: string;
+  overlapPolicy?: OverlapPolicy;
   type: string;
   payload: JsonValue;
   options?: JobOptions;
 }>;
+
+type UpdateScheduleBody = Partial<CreateScheduleBody>;
 
 type RegisterScheduleRoutesDependencies = Readonly<{
   projectLookup: ProjectLookup;
@@ -43,34 +48,48 @@ type RegisterScheduleRoutesDependencies = Readonly<{
 
 const MAX_NAME_LENGTH = 100;
 const MAX_CRON_LENGTH = 200;
+const MAX_TIME_ZONE_LENGTH = 64;
 const UNKNOWN_QUEUE_NAME = "";
+
+const scheduleProperties = {
+  name: { type: "string", minLength: 1, maxLength: MAX_NAME_LENGTH, pattern: "\\S" },
+  queue: { type: "string", minLength: 1 },
+  cron: { type: "string", minLength: 1, maxLength: MAX_CRON_LENGTH },
+  timeZone: { type: "string", minLength: 1, maxLength: MAX_TIME_ZONE_LENGTH },
+  overlapPolicy: { type: "string", enum: OVERLAP_POLICIES },
+  type: { type: "string", minLength: 1 },
+  payload: {},
+  options: {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      maxAttempts: { type: "integer", minimum: 1 },
+      timeoutMs: { type: "integer", minimum: 1, maximum: MAX_EXECUTION_TIMEOUT_MS },
+      priority: { type: "integer", minimum: MIN_JOB_PRIORITY, maximum: MAX_JOB_PRIORITY },
+    },
+  },
+};
 
 const scheduleBodySchema = {
   type: "object",
   required: ["name", "queue", "cron", "type", "payload"],
   additionalProperties: false,
-  properties: {
-    name: { type: "string", minLength: 1, maxLength: MAX_NAME_LENGTH, pattern: "\\S" },
-    queue: { type: "string", minLength: 1 },
-    cron: { type: "string", minLength: 1, maxLength: MAX_CRON_LENGTH },
-    type: { type: "string", minLength: 1 },
-    payload: {},
-    options: {
-      type: "object",
-      additionalProperties: false,
-      properties: {
-        maxAttempts: { type: "integer", minimum: 1 },
-        timeoutMs: { type: "integer", minimum: 1, maximum: MAX_EXECUTION_TIMEOUT_MS },
-        priority: { type: "integer", minimum: MIN_JOB_PRIORITY, maximum: MAX_JOB_PRIORITY },
-      },
-    },
-  },
+  properties: scheduleProperties,
 };
 
-const CREATE_ERROR_STATUS = {
+const scheduleUpdateSchema = {
+  type: "object",
+  minProperties: 1,
+  additionalProperties: false,
+  properties: scheduleProperties,
+};
+
+const SCHEDULE_ERROR_STATUS = {
   PROJECT_NOT_FOUND: 404,
+  SCHEDULE_NOT_FOUND: 404,
   QUEUE_NOT_FOUND: 404,
   INVALID_CRON_EXPRESSION: 400,
+  INVALID_TIME_ZONE: 400,
   SCHEDULE_NAME_ALREADY_EXISTS: 409,
 } as const;
 
@@ -79,12 +98,16 @@ const toResponse = (schedule: Schedule, queueName: string) => ({
   name: schedule.name,
   queue: queueName,
   cron: schedule.cron,
+  timeZone: schedule.timeZone,
+  overlapPolicy: schedule.overlapPolicy,
   type: schedule.jobType,
   payload: schedule.payload,
   options: schedule.options,
   enabled: schedule.enabled,
   nextRunAt: schedule.enabled ? schedule.nextRunAt : null,
   lastRunAt: schedule.lastRunAt,
+  lastJobId: schedule.lastJobId,
+  lastSkippedAt: schedule.lastSkippedAt,
   createdAt: schedule.createdAt,
 });
 
@@ -114,16 +137,46 @@ export const registerScheduleRoutes = (
         queueName: request.body.queue,
         name: request.body.name.trim(),
         cron: request.body.cron,
+        timeZone: request.body.timeZone,
+        overlapPolicy: request.body.overlapPolicy,
         jobType: request.body.type,
         payload: request.body.payload,
         options: request.body.options,
       });
 
       if (!result.ok) {
-        return sendError(request, reply, CREATE_ERROR_STATUS[result.error], result.error);
+        return sendError(request, reply, SCHEDULE_ERROR_STATUS[result.error], result.error);
       }
 
       return reply.code(201).send(toResponse(result.schedule, request.body.queue));
+    },
+  );
+
+  app.patch<{ Params: ScheduleParams; Body: UpdateScheduleBody }>(
+    "/api/v1/projects/:projectId/schedules/:scheduleId",
+    { schema: { body: scheduleUpdateSchema } },
+    async (request, reply) => {
+      if (!hasValidIds(request.params)) {
+        return sendError(request, reply, 404, "SCHEDULE_NOT_FOUND");
+      }
+
+      const { queue, name, type, ...rest } = request.body;
+      const result = await updateProjectSchedule({
+        projectLookup,
+        queueLookup,
+        scheduleRepository,
+        ...request.params,
+        update: {
+          ...rest,
+          ...(queue === undefined ? {} : { queueName: queue }),
+          ...(name === undefined ? {} : { name: name.trim() }),
+          ...(type === undefined ? {} : { jobType: type }),
+        },
+      });
+
+      return result.ok
+        ? toResponse(result.schedule, await queueNameOf(result.schedule))
+        : sendError(request, reply, SCHEDULE_ERROR_STATUS[result.error], result.error);
     },
   );
 

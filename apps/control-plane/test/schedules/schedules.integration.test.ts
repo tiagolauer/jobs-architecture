@@ -197,4 +197,69 @@ describeDocker("recurring schedules", () => {
     });
     await expect(jobsOf()).resolves.toHaveLength(jobsBefore + 1);
   }, TEST_TIMEOUT);
+
+  it("evaluates the cron in the schedule's time zone and refuses an unknown zone", async () => {
+    const created = await createSchedule({ name: "sao-paulo-midnight", cron: "0 0 * * *", timeZone: "America/Sao_Paulo" });
+    const schedule = created.json<ScheduleResponse & { timeZone: string }>();
+
+    expect(created.statusCode).toBe(201);
+    expect(schedule.timeZone).toBe("America/Sao_Paulo");
+    expect(new Date(schedule.nextRunAt!).getUTCHours()).toBe(3);
+    expect((await createSchedule({ name: "nowhere-zone", timeZone: "Mars/Olympus_Mons" })).json())
+      .toMatchObject({ error: { code: "INVALID_TIME_ZONE" } });
+  }, TEST_TIMEOUT);
+
+  it("edits a schedule in place and recomputes the next run only when the timing changes", async () => {
+    const created = await createSchedule({ name: "editable", cron: "0 6 * * *" });
+    const schedule = created.json<ScheduleResponse>();
+    const url = `/api/v1/projects/${projectId}/schedules/${schedule.id}`;
+
+    const renamed = await app.inject({ method: "PATCH", url, payload: { name: "edited", payload: { kind: "weekly" } } });
+    expect(renamed.statusCode).toBe(200);
+    expect(renamed.json()).toMatchObject({ id: schedule.id, name: "edited", payload: { kind: "weekly" }, nextRunAt: schedule.nextRunAt });
+
+    const retimed = await app.inject({ method: "PATCH", url, payload: { cron: "0 6 * * *", timeZone: "Asia/Tokyo" } });
+    expect(retimed.statusCode).toBe(200);
+    expect(new Date(retimed.json<ScheduleResponse>().nextRunAt!).getUTCHours()).toBe(21);
+
+    await expect(app.inject({ method: "PATCH", url, payload: { name: "precise" } })).resolves.toMatchObject({ statusCode: 409 });
+    expect((await app.inject({ method: "PATCH", url, payload: { queue: "missing" } })).json())
+      .toMatchObject({ error: { code: "QUEUE_NOT_FOUND" } });
+    expect((await app.inject({ method: "PATCH", url, payload: { cron: "0 0 31 2 *" } })).json())
+      .toMatchObject({ error: { code: "INVALID_CRON_EXPRESSION" } });
+    await expect(app.inject({ method: "PATCH", url, payload: {} })).resolves.toMatchObject({ statusCode: 400 });
+    await expect(app.inject({
+      method: "PATCH",
+      url: `/api/v1/projects/${otherProjectId}/schedules/${schedule.id}`,
+      payload: { name: "stolen" },
+    })).resolves.toMatchObject({ statusCode: 404 });
+    await expect(scheduleRepository.findById(projectId, schedule.id)).resolves.toMatchObject({ name: "edited" });
+  }, TEST_TIMEOUT);
+
+  it("skips a run while the job of the previous run is still active when overlap is not allowed", async () => {
+    const created = await createSchedule({ name: "exclusive", cron: "*/5 * * * *", overlapPolicy: "skip" });
+    const schedule = created.json<ScheduleResponse & { overlapPolicy: string }>();
+    const firstDue = new Date(Date.parse(schedule.nextRunAt!) + 1_000);
+    const secondDue = new Date(firstDue.getTime() + FIVE_MINUTES_MS);
+    const thirdDue = new Date(secondDue.getTime() + FIVE_MINUTES_MS);
+    const ownJobs = async () => (await jobsOf()).filter(({ type }) => type === "report.build");
+    const jobsBefore = (await ownJobs()).length;
+    await database!.query("UPDATE job_schedules SET enabled = false WHERE project_id = $1 AND id <> $2", [projectId, schedule.id]);
+
+    expect(schedule.overlapPolicy).toBe("skip");
+    await expect(coordinatorAt(firstDue).runOnce()).resolves.toBe(1);
+    const fired = await scheduleRepository.findById(projectId, schedule.id);
+    expect(fired?.lastJobId).toMatch(/^job_/);
+
+    await expect(coordinatorAt(secondDue).runOnce()).resolves.toBe(0);
+    await expect(scheduleRepository.findById(projectId, schedule.id)).resolves.toMatchObject({
+      lastJobId: fired?.lastJobId,
+      lastSkippedAt: secondDue.toISOString(),
+    });
+    await expect(ownJobs()).resolves.toHaveLength(jobsBefore + 1);
+
+    await database!.query("UPDATE jobs_jobs SET status = 'succeeded' WHERE id = $1", [fired?.lastJobId]);
+    await expect(coordinatorAt(thirdDue).runOnce()).resolves.toBe(1);
+    await expect(ownJobs()).resolves.toHaveLength(jobsBefore + 2);
+  }, TEST_TIMEOUT);
 });

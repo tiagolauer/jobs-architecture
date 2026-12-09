@@ -1,3 +1,5 @@
+import { DEFAULT_TIME_ZONE, isSameLocalDay, isSameLocalMinute, zonedParts, type ZonedParts } from "./zoned-time.js";
+
 export class InvalidCronExpressionError extends Error {
   constructor(source: string, reason: string) {
     super(`Invalid cron expression "${source}": ${reason}`);
@@ -36,7 +38,10 @@ const SUNDAY = 0;
 const SUNDAY_ALIAS = 7;
 const PART_PATTERN = /^(\*|\d+)(?:-(\d+))?(?:\/(\d+))?$/;
 const MILLISECONDS_PER_MINUTE = 60_000;
+const MINUTES_PER_HOUR = 60;
+const HOURS_PER_DAY = 24;
 const SEARCH_HORIZON_YEARS = 5;
+const DAYLIGHT_SAVING_SHIFTS_MINUTES = [30, 60] as const;
 
 const parsePart = (source: string, part: string, range: FieldRange): readonly number[] => {
   const match = PART_PATTERN.exec(part);
@@ -81,9 +86,9 @@ const normalizeDaysOfWeek = (field: CronField): CronField => ({
   unrestricted: field.unrestricted,
 });
 
-const matchesDay = ({ daysOfMonth, daysOfWeek }: CronExpression, date: Date): boolean => {
-  const dayOfMonthMatches = daysOfMonth.values.has(date.getUTCDate());
-  const dayOfWeekMatches = daysOfWeek.values.has(date.getUTCDay());
+const matchesDay = ({ daysOfMonth, daysOfWeek }: CronExpression, parts: ZonedParts): boolean => {
+  const dayOfMonthMatches = daysOfMonth.values.has(parts.day);
+  const dayOfWeekMatches = daysOfWeek.values.has(parts.dayOfWeek);
 
   if (daysOfMonth.unrestricted) {
     return dayOfWeekMatches;
@@ -96,26 +101,52 @@ const matchesDay = ({ daysOfMonth, daysOfWeek }: CronExpression, date: Date): bo
   return dayOfMonthMatches || dayOfWeekMatches;
 };
 
-export const nextCronOccurrence = (expression: CronExpression, after: Date): Date => {
+const minutesLater = (instant: Date, minutes: number): Date =>
+  new Date(instant.getTime() + minutes * MILLISECONDS_PER_MINUTE);
+
+const startOfNextLocalHour = (instant: Date, parts: ZonedParts): Date =>
+  minutesLater(instant, MINUTES_PER_HOUR - parts.minute);
+
+const startOfNextLocalDay = (instant: Date, parts: ZonedParts, timeZone: string): Date => {
+  const minutesLeftInDay = (HOURS_PER_DAY - 1 - parts.hour) * MINUTES_PER_HOUR + MINUTES_PER_HOUR - parts.minute;
+  const landed = minutesLater(instant, minutesLeftInDay);
+  const landedParts = zonedParts(landed, timeZone);
+  const overshoot = landedParts.hour * MINUTES_PER_HOUR + landedParts.minute;
+
+  if (isSameLocalDay(landedParts, parts) || overshoot === 0) {
+    return landed;
+  }
+
+  const midnight = minutesLater(landed, -overshoot);
+
+  return isSameLocalDay(zonedParts(midnight, timeZone), landedParts) ? midnight : landed;
+};
+
+const repeatsAnEarlierLocalMinute = (instant: Date, parts: ZonedParts, timeZone: string): boolean =>
+  DAYLIGHT_SAVING_SHIFTS_MINUTES.some((shift) =>
+    isSameLocalMinute(zonedParts(minutesLater(instant, -shift), timeZone), parts));
+
+export const nextCronOccurrence = (
+  expression: CronExpression,
+  after: Date,
+  timeZone: string = DEFAULT_TIME_ZONE,
+): Date => {
   const horizon = Date.UTC(after.getUTCFullYear() + SEARCH_HORIZON_YEARS, after.getUTCMonth(), after.getUTCDate());
   let candidate = new Date(
     Math.floor(after.getTime() / MILLISECONDS_PER_MINUTE) * MILLISECONDS_PER_MINUTE + MILLISECONDS_PER_MINUTE,
   );
 
   while (candidate.getTime() <= horizon) {
-    const year = candidate.getUTCFullYear();
-    const month = candidate.getUTCMonth();
-    const day = candidate.getUTCDate();
-    const hour = candidate.getUTCHours();
+    const parts = zonedParts(candidate, timeZone);
 
-    if (!expression.months.values.has(month + 1)) {
-      candidate = new Date(Date.UTC(year, month + 1, 1));
-    } else if (!matchesDay(expression, candidate)) {
-      candidate = new Date(Date.UTC(year, month, day + 1));
-    } else if (!expression.hours.values.has(hour)) {
-      candidate = new Date(Date.UTC(year, month, day, hour + 1));
-    } else if (!expression.minutes.values.has(candidate.getUTCMinutes())) {
-      candidate = new Date(candidate.getTime() + MILLISECONDS_PER_MINUTE);
+    if (!expression.months.values.has(parts.month) || !matchesDay(expression, parts)) {
+      candidate = startOfNextLocalDay(candidate, parts, timeZone);
+    } else if (!expression.hours.values.has(parts.hour)) {
+      candidate = startOfNextLocalHour(candidate, parts);
+    } else if (
+      !expression.minutes.values.has(parts.minute) || repeatsAnEarlierLocalMinute(candidate, parts, timeZone)
+    ) {
+      candidate = minutesLater(candidate, 1);
     } else {
       return candidate;
     }

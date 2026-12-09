@@ -1,7 +1,15 @@
 import type { JobOptions, JsonValue } from "../../jobs/domain/job.js";
 import type { ProjectLookup } from "../../projects/application/project-lookup.js";
 import type { QueueLookup } from "../../queues/application/queue-lookup.js";
-import { createSchedule, nextRunAfter, type Schedule } from "../domain/schedule.js";
+import {
+  changeSchedule,
+  createSchedule,
+  nextRunAfter,
+  type OverlapPolicy,
+  type Schedule,
+  type ScheduleChanges,
+  type ScheduleDefinitionError,
+} from "../domain/schedule.js";
 import type { ScheduleRepository } from "./schedule-repository.js";
 
 type ScheduleDependencies = Readonly<{
@@ -22,6 +30,8 @@ export type CreateProjectScheduleInput = ScheduleDependencies & Readonly<{
   queueName: string;
   name: string;
   cron: string;
+  timeZone?: string;
+  overlapPolicy?: OverlapPolicy;
   jobType: string;
   payload: JsonValue;
   options?: JobOptions;
@@ -31,7 +41,27 @@ export type CreateProjectScheduleInput = ScheduleDependencies & Readonly<{
 export type CreateProjectScheduleResult =
   | Readonly<{
     ok: false;
-    error: "PROJECT_NOT_FOUND" | "QUEUE_NOT_FOUND" | "INVALID_CRON_EXPRESSION" | "SCHEDULE_NAME_ALREADY_EXISTS";
+    error: "PROJECT_NOT_FOUND" | "QUEUE_NOT_FOUND" | ScheduleDefinitionError | "SCHEDULE_NAME_ALREADY_EXISTS";
+  }>
+  | Readonly<{ ok: true; schedule: Schedule }>;
+
+export type ScheduleUpdate = Omit<ScheduleChanges, "queueId"> & Readonly<{ queueName?: string }>;
+
+export type UpdateProjectScheduleInput = ScheduleReference & Readonly<{
+  queueLookup: QueueLookup;
+  update: ScheduleUpdate;
+  now?: () => Date;
+}>;
+
+export type UpdateProjectScheduleResult =
+  | Readonly<{
+    ok: false;
+    error:
+      | "PROJECT_NOT_FOUND"
+      | "SCHEDULE_NOT_FOUND"
+      | "QUEUE_NOT_FOUND"
+      | ScheduleDefinitionError
+      | "SCHEDULE_NAME_ALREADY_EXISTS";
   }>
   | Readonly<{ ok: true; schedule: Schedule }>;
 
@@ -41,12 +71,8 @@ export const createProjectSchedule = async ({
   scheduleRepository,
   projectId,
   queueName,
-  name,
-  cron,
-  jobType,
-  payload,
-  options,
   now = () => new Date(),
+  ...definition
 }: CreateProjectScheduleInput): Promise<CreateProjectScheduleResult> => {
   if (!await projectLookup.getById(projectId)) {
     return { ok: false, error: "PROJECT_NOT_FOUND" };
@@ -58,7 +84,7 @@ export const createProjectSchedule = async ({
     return { ok: false, error: "QUEUE_NOT_FOUND" };
   }
 
-  const created = createSchedule({ projectId, queueId: queue.id, name, cron, jobType, payload, options }, now());
+  const created = createSchedule({ ...definition, projectId, queueId: queue.id }, now());
 
   if (!created.ok) {
     return created;
@@ -98,6 +124,46 @@ export const getProjectSchedule = async ({
   return schedule ? { ok: true, schedule } : { ok: false, error: "SCHEDULE_NOT_FOUND" };
 };
 
+const resolveQueueId = async (
+  queueLookup: QueueLookup,
+  projectId: string,
+  queueName: string | undefined,
+): Promise<Readonly<{ ok: true; queueId: string | undefined }> | Readonly<{ ok: false; error: "QUEUE_NOT_FOUND" }>> => {
+  if (queueName === undefined) {
+    return { ok: true, queueId: undefined };
+  }
+
+  const queue = await queueLookup.getByName(projectId, queueName);
+
+  return queue ? { ok: true, queueId: queue.id } : { ok: false, error: "QUEUE_NOT_FOUND" };
+};
+
+export const updateProjectSchedule = async ({
+  projectLookup,
+  queueLookup,
+  scheduleRepository,
+  projectId,
+  scheduleId,
+  update: { queueName, ...changes },
+  now = () => new Date(),
+}: UpdateProjectScheduleInput): Promise<UpdateProjectScheduleResult> => {
+  const found = await getProjectSchedule({ projectLookup, scheduleRepository, projectId, scheduleId });
+
+  if (!found.ok) {
+    return found;
+  }
+
+  const queue = await resolveQueueId(queueLookup, projectId, queueName);
+
+  if (!queue.ok) {
+    return queue;
+  }
+
+  const changed = changeSchedule(found.schedule, { ...changes, queueId: queue.queueId }, now());
+
+  return changed.ok ? scheduleRepository.update(changed.schedule) : changed;
+};
+
 export const removeProjectSchedule = async ({
   projectLookup,
   scheduleRepository,
@@ -129,10 +195,10 @@ export const setProjectScheduleEnabled = async ({
     return found;
   }
 
-  const nextRun = nextRunAfter(found.schedule.cron, now());
+  const nextRun = nextRunAfter(found.schedule.cron, now(), found.schedule.timeZone);
 
   if (!nextRun.ok) {
-    throw new Error(`Stored schedule ${scheduleId} has an invalid cron expression`);
+    throw new Error(`Stored schedule ${scheduleId} has an invalid ${nextRun.error}`);
   }
 
   const schedule = await scheduleRepository.setEnabled(projectId, scheduleId, enabled, nextRun.nextRunAt);
