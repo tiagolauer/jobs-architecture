@@ -16,7 +16,10 @@ import { classifyConsumerError } from "../consumer-error-classification.js";
 import { handleDeadLetter } from "../dead-letters/application/handle-dead-letter.js";
 import { handleExecutionCancelled } from "../executions/application/handle-execution-cancelled.js";
 import { handleExecutionFailed } from "../executions/application/handle-execution-failed.js";
-import { handleExecutionStarted } from "../executions/application/handle-execution-started.js";
+import {
+  handleExecutionStarted,
+  type WorkerCompatibilityCheck,
+} from "../executions/application/handle-execution-started.js";
 import { handleExecutionSucceeded } from "../executions/application/handle-execution-succeeded.js";
 import { publishExecutionStartDecision } from "../executions/application/publish-execution-start-decision.js";
 import type { ExecutionOutcome } from "../executions/domain/execution-outcome.js";
@@ -27,6 +30,7 @@ import type { RabbitMqMessageBus } from "../shared/messaging/rabbitmq-message-bu
 import { createWorkerMessageAuthenticator } from "../workers/application/authenticate-worker-message.js";
 import { handleWorkerHeartbeat } from "../workers/application/handle-worker-heartbeat.js";
 import { handleWorkerRegistered } from "../workers/application/handle-worker-registered.js";
+import { speaksCurrentProtocol } from "../workers/domain/worker.js";
 import type { ControlPlaneRepositories } from "./repositories.js";
 
 export type Unsubscribe = () => Promise<void>;
@@ -94,6 +98,12 @@ export const subscribeConsumers = async ({
     },
   });
 
+  const isWorkerCompatible: WorkerCompatibilityCheck = async (projectId, workerId, database) => {
+    const worker = await workerRepository.findById(projectId, workerId, database);
+
+    return worker === undefined || speaksCurrentProtocol(worker);
+  };
+
   return [
     await messageBus.subscribe({
       queueName: "control-plane.worker-registrations",
@@ -144,12 +154,14 @@ export const subscribeConsumers = async ({
           message: parsedMessage,
           database: transaction,
           leaseDurationMs,
+          isWorkerCompatible,
         }));
         const decision = await publishExecutionStartDecision({
           executionRepository,
           jobRepository,
           messageBus,
           message: parsedMessage,
+          isWorkerCompatible,
         });
         metrics.observeStartDecision({
           decision,

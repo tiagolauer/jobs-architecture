@@ -11,6 +11,8 @@ import type { DatabaseSession } from "../../shared/database/types.js";
 import { calculateLeaseExpiration, DEFAULT_LEASE_DURATION_MS } from "../domain/execution-lease.js";
 import { decideExecutionStart } from "../domain/execution-start-decision.js";
 
+export const INCOMPATIBLE_PROTOCOL_REASON = "incompatible_protocol";
+
 export type HandleExecutionStartedInput = Readonly<{
   executionRepository: ExecutionRepository;
   jobRepository: JobRepository;
@@ -19,7 +21,16 @@ export type HandleExecutionStartedInput = Readonly<{
   database?: DatabaseSession;
   now?: () => Date;
   leaseDurationMs?: number;
+  isWorkerCompatible?: WorkerCompatibilityCheck;
 }>;
+
+export type WorkerCompatibilityCheck = (
+  projectId: string,
+  workerId: string,
+  database?: DatabaseSession,
+) => Promise<boolean>;
+
+const ANY_WORKER_IS_COMPATIBLE: WorkerCompatibilityCheck = async () => true;
 
 export const handleExecutionStarted = async ({
   executionRepository,
@@ -29,6 +40,7 @@ export const handleExecutionStarted = async ({
   database,
   now = () => new Date(),
   leaseDurationMs = DEFAULT_LEASE_DURATION_MS,
+  isWorkerCompatible = ANY_WORKER_IS_COMPATIBLE,
 }: HandleExecutionStartedInput): Promise<ExecutionStartDecision> => {
   const execution = await executionRepository.findById(
     message.payload.executionId,
@@ -36,7 +48,17 @@ export const handleExecutionStarted = async ({
     { forUpdate: true },
   );
   const job = execution ? await jobRepository.findByJobId(execution.jobId, database) : undefined;
-  const decision = decideExecutionStart({ execution, jobProjectId: job?.projectId, claim: message.payload });
+  const workerSpeaksCurrentProtocol = await isWorkerCompatible(
+    message.payload.projectId,
+    message.payload.workerId,
+    database,
+  );
+  const decision = decideExecutionStart({
+    execution,
+    jobProjectId: job?.projectId,
+    claim: message.payload,
+    workerSpeaksCurrentProtocol,
+  });
 
   if (decision === ExecutionStartDecision.REJECTED || !execution || !job) {
     if (execution && job && job.projectId === message.payload.projectId && execution.jobId === message.payload.jobId) {
@@ -49,6 +71,7 @@ export const handleExecutionStarted = async ({
           workerId: message.payload.workerId,
           attempt: execution.attempt,
           executionStatus: execution.status,
+          ...(workerSpeaksCurrentProtocol ? {} : { reason: INCOMPATIBLE_PROTOCOL_REASON }),
         },
         occurredAt: now().toISOString(),
       }), database);

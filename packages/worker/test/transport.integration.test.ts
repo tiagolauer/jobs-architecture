@@ -8,6 +8,9 @@ import {
   ExecutionStartDecision,
   executionStartDecisionRoutingKey,
   executionStartedSchema,
+  joinSignatures,
+  SIGNATURE_HEADER,
+  signMessageBody,
   workerRegisteredSchema,
   workQueueName,
   type ExecutionRequestedMessage,
@@ -251,6 +254,72 @@ describeDocker("RabbitMqWorkerTransport recovery", () => {
     } finally {
       await observer.close();
       await deadLetterTransport.close();
+    }
+  }, TEST_TIMEOUT_MS);
+
+  it("accepts control plane messages signed for its key and dead-letters the rest", async () => {
+    const workerKey = "wk_transport-signed-key";
+    const signedTransport = new RabbitMqWorkerTransport({ url: rabbitMq.connectionString, workerKey });
+    const queueName = "worker.prj_signed_inbound.worker.default";
+    const routingKey = "project.prj_signed_inbound.queue.default";
+    const handled: string[] = [];
+    const messageWithId = (messageId: string) => Buffer.from(JSON.stringify({
+      messageId,
+      messageType: "test.message",
+      version: 1,
+      occurredAt: "2026-12-09T12:00:00.000Z",
+      correlationId: "job_signed_inbound",
+      payload: null,
+    }));
+    const unsigned = messageWithId("msg_unsigned_inbound");
+    const forged = messageWithId("msg_forged_inbound");
+    const signed = messageWithId("msg_signed_inbound");
+
+    await signedTransport.connect();
+    await signedTransport.subscribe<null>({
+      queueName,
+      routingKey,
+      parsePayload: () => null,
+      onMessage: async (message, acknowledgement) => {
+        handled.push(message.messageId);
+        acknowledgement.ack();
+      },
+    });
+
+    const observer = await connect(rabbitMq.connectionString);
+    try {
+      const channel = await observer.createConfirmChannel();
+      const publish = (content: Buffer, signature?: string) => channel.publish(EXECUTIONS_EXCHANGE, routingKey, content, {
+        contentType: "application/json",
+        persistent: true,
+        ...(signature === undefined ? {} : { headers: { [SIGNATURE_HEADER]: signature } }),
+      });
+      publish(unsigned);
+      publish(forged, signMessageBody("wk_someone-else", forged));
+      publish(signed, joinSignatures([signMessageBody("wk_rotated-out", signed), signMessageBody(workerKey, signed)]));
+      await channel.waitForConfirms();
+
+      const deadline = Date.now() + RECOVERY_TIMEOUT_MS;
+      const rejected: string[] = [];
+      while ((handled.length < 1 || rejected.length < 2) && Date.now() < deadline) {
+        const deadLetter = await channel.get(DEAD_LETTER_QUEUE, { noAck: true });
+
+        if (!deadLetter) {
+          await new Promise<void>((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
+          continue;
+        }
+
+        if (deadLetter.properties.headers?.[DeadLetterHeader.SOURCE_QUEUE] === queueName) {
+          expect(deadLetter.properties.headers?.[DeadLetterHeader.REASON]).toBe(DeadLetterReason.UNAUTHENTICATED);
+          rejected.push((JSON.parse(deadLetter.content.toString()) as { messageId: string }).messageId);
+        }
+      }
+
+      expect(handled).toEqual(["msg_signed_inbound"]);
+      expect([...rejected].sort()).toEqual(["msg_forged_inbound", "msg_unsigned_inbound"]);
+    } finally {
+      await observer.close();
+      await signedTransport.close();
     }
   }, TEST_TIMEOUT_MS);
 

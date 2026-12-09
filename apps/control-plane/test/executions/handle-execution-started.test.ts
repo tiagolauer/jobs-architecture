@@ -110,6 +110,32 @@ describe("handleExecutionStarted", () => {
     expect(jobRepository.jobs.get(job.id)).toEqual({ ...job, status: JobStatus.RUNNING });
   });
 
+  it("refuses to start dispatched work on a worker that speaks another protocol revision, and says why", async () => {
+    const executionRepository = new InMemoryExecutionRepository();
+    const jobRepository = new InMemoryJobRepository();
+    const jobEventRepository = new InMemoryJobEventRepository();
+    const job = { ...createJob({ projectId: "prj_001", queueId: "que_001", payload: {} }), status: JobStatus.QUEUED } as const;
+    const execution = { ...createExecution({ jobId: job.id }), status: ExecutionStatus.DISPATCHED } as const;
+    executionRepository.executions.set(execution.id, execution);
+    jobRepository.jobs.set(job.id, job);
+
+    await expect(handleExecutionStarted({
+      executionRepository,
+      jobRepository,
+      jobEventRepository,
+      message: createStartedMessage(execution.id, job.id),
+      now: () => NOW,
+      isWorkerCompatible: async () => false,
+    })).resolves.toBe(ExecutionStartDecision.REJECTED);
+
+    expect(executionRepository.executions.get(execution.id)).toEqual(execution);
+    expect(jobRepository.jobs.get(job.id)).toEqual(job);
+    expect(jobEventRepository.events).toEqual([expect.objectContaining({
+      type: "EXECUTION_START_REJECTED",
+      metadata: expect.objectContaining({ reason: "incompatible_protocol", workerId: "wrk_001" }),
+    })]);
+  });
+
   it("leaves an already started execution and job unchanged for an identical duplicate", async () => {
     const executionRepository = new InMemoryExecutionRepository();
     const jobRepository = new InMemoryJobRepository();

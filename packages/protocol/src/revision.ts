@@ -1,1 +1,1 @@
-export const PROTOCOL_REVISION = 2;
+export const PROTOCOL_REVISION = 3;

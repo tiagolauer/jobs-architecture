@@ -10,6 +10,7 @@ import { NotificationChannel } from "../shared/database/notification-channels.js
 import { PostgresNotificationListener } from "../shared/database/postgres-notification-listener.js";
 import type { Database } from "../shared/database/types.js";
 import { RabbitMqMessageBus } from "../shared/messaging/rabbitmq-message-bus.js";
+import { createControlPlaneMessageSigner } from "../workers/application/sign-control-plane-message.js";
 import { createBackgroundProcesses, inStartOrder, type ControlPlaneProcesses } from "./background-processes.js";
 import { subscribeConsumers } from "./consumers.js";
 import {
@@ -32,12 +33,12 @@ export type ControlPlane = Readonly<{
 type AssemblyInput = Readonly<{
   database: Database;
   messageBus: RabbitMqMessageBus;
+  repositories: ControlPlaneRepositories;
   settings: ControlPlaneSettings;
   tuning: ControlPlaneTuning;
 }>;
 
-const assemble = async ({ database, messageBus, settings, tuning }: AssemblyInput): Promise<ControlPlane> => {
-  const repositories = createRepositories(database);
+const assemble = async ({ database, messageBus, repositories, settings, tuning }: AssemblyInput): Promise<ControlPlane> => {
   const metrics = new PrometheusMetrics({ stateReader: new PostgresPlatformStateReader(database) });
   const unsubscribers = await subscribeConsumers({
     database,
@@ -140,9 +141,18 @@ export const createControlPlane = async (
 
   try {
     await migrate(database, controlPlaneMigrations);
-    messageBus = await RabbitMqMessageBus.connect({ ...tuning.messageBus, url: settings.rabbitMqUrl });
+    const repositories = createRepositories(database);
+    messageBus = await RabbitMqMessageBus.connect({
+      ...tuning.messageBus,
+      url: settings.rabbitMqUrl,
+      signBody: createControlPlaneMessageSigner({
+        signingSecret: settings.workerKeySecret,
+        previousSigningSecret: settings.previousWorkerKeySecret,
+        workerKeyRepository: repositories.workerKeyRepository,
+      }),
+    });
 
-    return await assemble({ database, messageBus, settings, tuning });
+    return await assemble({ database, messageBus, repositories, settings, tuning });
   } catch (error) {
     await Promise.allSettled([messageBus?.close(), database.end()]);
     throw error;

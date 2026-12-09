@@ -12,19 +12,21 @@ export type DecideExecutionStartInput = Readonly<{
   execution: Execution | undefined;
   jobProjectId: string | undefined;
   claim: ExecutionStartClaim;
+  workerSpeaksCurrentProtocol?: boolean;
 }>;
 
 export const decideExecutionStart = ({
   execution,
   jobProjectId,
   claim,
+  workerSpeaksCurrentProtocol = true,
 }: DecideExecutionStartInput): ExecutionStartDecision => {
   if (!execution || execution.jobId !== claim.jobId || jobProjectId !== claim.projectId) {
     return ExecutionStartDecision.REJECTED;
   }
 
   if (execution.status === ExecutionStatus.DISPATCHED) {
-    return ExecutionStartDecision.ACCEPTED;
+    return workerSpeaksCurrentProtocol ? ExecutionStartDecision.ACCEPTED : ExecutionStartDecision.REJECTED;
   }
 
   return execution.status === ExecutionStatus.RUNNING && execution.workerId === claim.workerId

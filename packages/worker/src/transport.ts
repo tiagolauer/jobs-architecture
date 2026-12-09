@@ -7,6 +7,7 @@ import {
   SIGNATURE_HEADER,
   signMessageBody,
   unknownMessageEnvelopeSchema,
+  verifyAnySignature,
   type MessageAcknowledgement,
   type MessageBus,
   type MessageEnvelope,
@@ -354,6 +355,13 @@ export class RabbitMqWorkerTransport implements WorkerTransport {
         void deadLetter(DeadLetterReason.REJECTED_BY_CONSUMER);
       },
     };
+
+    const { workerKey } = this.config;
+
+    if (workerKey !== undefined && !verifyAnySignature(workerKey, delivery.content, readSignature(delivery))) {
+      await deadLetter(DeadLetterReason.UNAUTHENTICATED);
+      return;
+    }
 
     let message: MessageEnvelope<TPayload, string>;
     try {
