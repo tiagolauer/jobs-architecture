@@ -71,7 +71,7 @@ export class PostgresExecutionRepository implements ExecutionRepository {
       `SELECT id, job_id, attempt, status, worker_id, started_at, finished_at, lease_id, lease_expires_at, fencing_token, result, error, created_at
       FROM ${EXECUTIONS_TABLE}
       WHERE id = $1
-      ${options?.forUpdate ? "FOR UPDATE" : ""}`,
+      ${options?.forUpdate ? "FOR NO KEY UPDATE" : ""}`,
       [executionId],
     );
 
@@ -121,7 +121,7 @@ export class PostgresExecutionRepository implements ExecutionRepository {
       WHERE job_id = $1
       ORDER BY attempt DESC
       LIMIT 1
-      ${options?.forUpdate ? "FOR UPDATE" : ""}`,
+      ${options?.forUpdate ? "FOR NO KEY UPDATE" : ""}`,
       [jobId],
     );
 
@@ -134,7 +134,7 @@ export class PostgresExecutionRepository implements ExecutionRepository {
       FROM ${EXECUTIONS_TABLE}
       WHERE status = 'running' AND lease_expires_at <= $1
       ORDER BY lease_expires_at, id
-      FOR UPDATE SKIP LOCKED
+      FOR NO KEY UPDATE SKIP LOCKED
       LIMIT 1`,
       [now],
     );
@@ -155,7 +155,7 @@ export class PostgresExecutionRepository implements ExecutionRepository {
         FROM ${EXECUTIONS_TABLE}
         WHERE status = 'dispatched' AND dispatch_requested_at <= $1
         ORDER BY dispatch_requested_at, id
-        FOR UPDATE SKIP LOCKED
+        FOR NO KEY UPDATE SKIP LOCKED
         LIMIT 1
       )
       RETURNING id, job_id, attempt, status, worker_id, started_at, finished_at, lease_id, lease_expires_at, fencing_token, result, error, created_at`,

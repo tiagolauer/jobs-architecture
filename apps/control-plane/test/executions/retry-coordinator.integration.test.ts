@@ -10,6 +10,7 @@ import { createExecution } from "../../src/executions/domain/execution.js";
 import { ExecutionStatus } from "../../src/executions/domain/execution-status.js";
 import { PostgresExecutionRepository } from "../../src/executions/infrastructure/postgres-execution-repository.js";
 import { createJob, type Job } from "../../src/jobs/domain/job.js";
+import { createJobEvent, JobEventType } from "../../src/jobs/domain/job-event.js";
 import { JobStatus } from "../../src/jobs/domain/job-status.js";
 import { PostgresJobRepository } from "../../src/jobs/infrastructure/postgres-job-repository.js";
 import { PostgresJobEventRepository } from "../../src/jobs/infrastructure/postgres-job-event-repository.js";
@@ -160,6 +161,31 @@ describeDocker("RetryCoordinator", () => {
 
     expect(processed.reduce((total, count) => total + count, 0)).toBe(1);
     await expect(executionRepository.listByJob(job.id)).resolves.toHaveLength(2);
+  }, TEST_TIMEOUT);
+
+  it("claims a due retry while another transaction is recording an event for the same job", async () => {
+    const job = await createScenario("retry-concurrent-event");
+    const [firstExecution] = await executionRepository.listByJob(job.id);
+    const recorder = await database!.connect();
+
+    try {
+      await recorder.query("BEGIN");
+      await jobEventRepository.create(createJobEvent({
+        projectId: job.projectId,
+        jobId: job.id,
+        executionId: firstExecution!.id,
+        type: JobEventType.EXECUTION_START_REJECTED,
+        metadata: { attempt: 1, workerId: "wrk_late", executionStatus: ExecutionStatus.FAILED },
+        occurredAt: NOW.toISOString(),
+      }), recorder);
+
+      await expect(createCoordinator().runOnce(NOW)).resolves.toBe(1);
+    } finally {
+      await recorder.query("ROLLBACK");
+      recorder.release();
+    }
+
+    await expect(jobRepository.findById(job.projectId, job.id)).resolves.toMatchObject({ status: JobStatus.QUEUED });
   }, TEST_TIMEOUT);
 
   it("skips paused queues without starving due retries in active queues", async () => {

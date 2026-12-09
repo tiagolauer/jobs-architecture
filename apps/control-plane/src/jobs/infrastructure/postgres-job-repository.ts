@@ -251,7 +251,7 @@ export class PostgresJobRepository implements JobRepository {
       FROM ${JOBS_TABLE} AS jobs
       WHERE jobs.queue_id = $1 AND jobs.status = 'pending'
       ORDER BY jobs.priority DESC, jobs.created_at, jobs.id
-      FOR UPDATE SKIP LOCKED
+      FOR NO KEY UPDATE SKIP LOCKED
       LIMIT 1`,
       [queueId],
     );
@@ -268,7 +268,7 @@ export class PostgresJobRepository implements JobRepository {
       WHERE jobs.status = 'retrying' AND jobs.next_attempt_at <= $1 AND queues.status = 'ACTIVE'
         AND ${QUEUE_HAS_CAPACITY_CONDITION}
       ORDER BY jobs.next_attempt_at, jobs.id
-      FOR UPDATE OF jobs SKIP LOCKED
+      FOR NO KEY UPDATE OF jobs SKIP LOCKED
       LIMIT 1`,
       [now],
     );
@@ -284,7 +284,7 @@ export class PostgresJobRepository implements JobRepository {
       JOIN ${QUEUES_TABLE} AS queues ON queues.id = jobs.queue_id
       WHERE jobs.status = 'scheduled' AND jobs.scheduled_at <= $1 AND queues.status = 'ACTIVE'
       ORDER BY jobs.scheduled_at, jobs.id
-      FOR UPDATE OF jobs SKIP LOCKED
+      FOR NO KEY UPDATE OF jobs SKIP LOCKED
       LIMIT 1`,
       [now],
     );

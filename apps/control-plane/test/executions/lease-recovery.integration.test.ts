@@ -9,7 +9,7 @@ import { createExecution, type Execution } from "../../src/executions/domain/exe
 import { ExecutionStatus } from "../../src/executions/domain/execution-status.js";
 import { PostgresExecutionRepository } from "../../src/executions/infrastructure/postgres-execution-repository.js";
 import { createJob, type Job } from "../../src/jobs/domain/job.js";
-import { JobEventType } from "../../src/jobs/domain/job-event.js";
+import { createJobEvent, JobEventType } from "../../src/jobs/domain/job-event.js";
 import { JobStatus } from "../../src/jobs/domain/job-status.js";
 import { PostgresJobRepository } from "../../src/jobs/infrastructure/postgres-job-repository.js";
 import { PostgresJobEventRepository } from "../../src/jobs/infrastructure/postgres-job-event-repository.js";
@@ -217,6 +217,32 @@ describeDocker("execution lease recovery", () => {
       expect.objectContaining({ attempt: 1, fencingToken: 1, status: ExecutionStatus.ABANDONED }),
       expect.objectContaining({ attempt: 2, fencingToken: 2, status: ExecutionStatus.DISPATCHED }),
     ]);
+  }, TEST_TIMEOUT);
+
+  it("recovers an expired lease while another transaction is recording an event for the same execution", async () => {
+    const { job, executions } = await createScenario("lease-concurrent-event");
+    const recorder = await database!.connect();
+
+    try {
+      await recorder.query("BEGIN");
+      await jobEventRepository.create(createJobEvent({
+        projectId: job.projectId,
+        jobId: job.id,
+        executionId: executions[0]!.id,
+        type: JobEventType.EXECUTION_START_REJECTED,
+        metadata: { attempt: 1, workerId: "wrk_late", executionStatus: ExecutionStatus.RUNNING },
+        occurredAt: NOW.toISOString(),
+      }), recorder);
+
+      await expect(createReaper().runOnce()).resolves.toBe(1);
+    } finally {
+      await recorder.query("ROLLBACK");
+      recorder.release();
+    }
+
+    await expect(executionRepository.findById(executions[0]!.id)).resolves.toMatchObject({
+      status: ExecutionStatus.ABANDONED,
+    });
   }, TEST_TIMEOUT);
 
   it("allows only one reaper to recover an expired lease", async () => {

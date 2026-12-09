@@ -85,7 +85,7 @@ export class PostgresQueueRepository implements QueueRepository {
         retry_base_delay_ms, status, enabled, created_at
       FROM ${QUEUES_TABLE}
       WHERE id = $1 AND project_id = $2
-      ${options?.forUpdate ? "FOR UPDATE" : ""}`,
+      ${options?.forUpdate ? "FOR NO KEY UPDATE" : ""}`,
       [queueId, projectId],
     );
 
@@ -102,7 +102,7 @@ export class PostgresQueueRepository implements QueueRepository {
       `SELECT id, project_id, name, concurrency, max_attempts, timeout_ms, retry_strategy, retry_base_delay_ms, status, enabled, created_at
       FROM ${QUEUES_TABLE}
       WHERE project_id = $1 AND name = $2
-      ${options?.forUpdate ? "FOR UPDATE" : ""}`,
+      ${options?.forUpdate ? "FOR NO KEY UPDATE" : ""}`,
       [projectId, name],
     );
 
