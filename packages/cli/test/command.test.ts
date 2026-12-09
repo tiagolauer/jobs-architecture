@@ -88,6 +88,125 @@ assert.deepEqual(parseCommand(["workers", "drain", "wrk_example", "--project", "
   projectId: "prj_example",
 });
 
+assert.deepEqual(parseCommand(["api-keys", "create", "ci", "--project", "prj_example"]), {
+  kind: "create-api-key",
+  name: "ci",
+  projectId: "prj_example",
+});
+assert.deepEqual(parseCommand(["api-keys", "list", "--project", "prj_example"]), {
+  kind: "list-api-keys",
+  projectId: "prj_example",
+});
+assert.deepEqual(parseCommand(["api-keys", "revoke", "key_example", "--project", "prj_example"]), {
+  kind: "revoke-api-key",
+  keyId: "key_example",
+  projectId: "prj_example",
+});
+assert.deepEqual(parseCommand(["worker-key", "issue", "--project", "prj_example"]), {
+  kind: "issue-worker-key",
+  projectId: "prj_example",
+});
+assert.deepEqual(parseCommand(["worker-key", "status", "--project", "prj_example"]), {
+  kind: "worker-key-status",
+  projectId: "prj_example",
+});
+assert.deepEqual(
+  parseCommand([
+    "queues", "update", "que_example", "--project", "prj_example", "--concurrency", "8",
+    "--retry-strategy", "exponential", "--retry-base-delay-ms", "0",
+  ]),
+  {
+    kind: "update-queue",
+    queueId: "que_example",
+    projectId: "prj_example",
+    changes: { concurrency: 8, retryPolicy: { strategy: "exponential", baseDelayMs: 0 } },
+  },
+);
+assert.deepEqual(
+  parseCommand([
+    "jobs", "submit", "demo.echo", "--project", "prj_example", "--queue", "default", "--data", "{}", "--priority=-20",
+  ]),
+  { kind: "submit-job", type: "demo.echo", projectId: "prj_example", queue: "default", data: {}, priority: -20 },
+);
+assert.deepEqual(
+  parseCommand([
+    "schedules", "create", "nightly", "--project", "prj_example", "--queue", "reports", "--cron", "0 3 * * *",
+    "--type", "report.build", "--data", '{"scope":"all"}', "--time-zone", "America/Sao_Paulo", "--overlap", "skip",
+    "--max-attempts", "2", "--priority", "10",
+  ]),
+  {
+    kind: "create-schedule",
+    name: "nightly",
+    projectId: "prj_example",
+    queue: "reports",
+    cron: "0 3 * * *",
+    type: "report.build",
+    data: { scope: "all" },
+    timeZone: "America/Sao_Paulo",
+    overlapPolicy: "skip",
+    options: { maxAttempts: 2, priority: 10 },
+  },
+);
+assert.deepEqual(parseCommand(["schedules", "list", "--project", "prj_example"]), {
+  kind: "list-schedules",
+  projectId: "prj_example",
+});
+for (const action of ["get", "pause", "resume", "delete"]) {
+  assert.deepEqual(parseCommand(["schedules", action, "sch_example", "--project", "prj_example"]), {
+    kind: `${action}-schedule`,
+    scheduleId: "sch_example",
+    projectId: "prj_example",
+  });
+}
+assert.deepEqual(
+  parseCommand(["schedules", "update", "sch_example", "--project", "prj_example", "--cron", "*/5 * * * *", "--data", "[1]"]),
+  {
+    kind: "update-schedule",
+    scheduleId: "sch_example",
+    projectId: "prj_example",
+    changes: { cron: "*/5 * * * *", payload: [1] },
+  },
+);
+assert.deepEqual(
+  parseCommand([
+    "dead-letters", "list", "--project", "prj_example", "--reason", "unauthenticated", "--type", "execution.started",
+    "--since", "2026-12-09T00:00:00-03:00", "--limit", "5",
+  ]),
+  {
+    kind: "list-dead-letters",
+    projectId: "prj_example",
+    reason: "unauthenticated",
+    messageType: "execution.started",
+    since: "2026-12-09T03:00:00.000Z",
+    limit: 5,
+  },
+);
+assert.deepEqual(parseCommand(["dead-letters", "list"]), { kind: "list-dead-letters" });
+assert.deepEqual(parseCommand(["dead-letters", "replay", "dlq_example"]), {
+  kind: "replay-dead-letter",
+  deadLetterId: "dlq_example",
+});
+
+assert.throws(() => parseCommand(["schedules", "update", "sch_example", "--project", "prj_example"]), /Expected at least one change/);
+assert.throws(() => parseCommand(["queues", "update", "que_example", "--project", "prj_example"]), /Expected at least one change/);
+assert.throws(
+  () => parseCommand(["queues", "update", "que_example", "--project", "prj_example", "--retry-strategy", "fixed"]),
+  /--retry-strategy and --retry-base-delay-ms go together/,
+);
+assert.throws(
+  () => parseCommand(["queues", "update", "que_example", "--project", "prj_example", "--retry-strategy", "linear", "--retry-base-delay-ms", "1"]),
+  /--retry-strategy must be one of fixed, exponential/,
+);
+assert.throws(
+  () => parseCommand(["jobs", "submit", "demo.echo", "--project", "prj_example", "--queue", "default", "--data", "{}", "--priority", "101"]),
+  /--priority must be an integer from -100 to 100/,
+);
+assert.throws(
+  () => parseCommand(["schedules", "update", "sch_example", "--project", "prj_example", "--overlap", "queue"]),
+  /--overlap must be one of allow, skip/,
+);
+assert.throws(() => parseCommand(["dead-letters", "replay"]), /Expected a dead letter ID/);
+
 assert.throws(() => parseCommand(["jobs", "list"]), /Missing --project/);
 assert.throws(() => parseCommand(["jobs", "list", "--project", "prj_example", "--limit", "0"]), /--limit must be a positive integer/);
 assert.throws(
@@ -206,6 +325,115 @@ try {
   nextResponse = { id: "wrk_example" };
   await runCommand(client, { kind: "drain-worker", workerId: "wrk_example", projectId: "prj_example" }, new Date());
   assert.equal(lastRequest().url, "http://runner.test/api/v1/projects/prj_example/workers/wrk_example/drain");
+
+  nextResponse = { id: "job_priority", type: "demo.echo", queue: "default", status: "queued", scheduledAt: null, createdAt: "2026-12-09T12:00:00.000Z" };
+  await runCommand(client, { kind: "submit-job", type: "demo.echo", projectId: "prj_example", queue: "default", data: {}, priority: 5 }, new Date());
+  assert.deepEqual(lastRequest().body, { type: "demo.echo", queue: "default", payload: {}, options: { priority: 5 } });
+
+  nextResponse = { id: "key_example", name: "ci", createdAt: "2026-12-09T12:00:00.000Z", apiKey: "rk_ci" };
+  assert.match(await runCommand(client, { kind: "create-api-key", projectId: "prj_example", name: "ci" }, new Date()), /^API key rk_ci$/m);
+  assert.equal(lastRequest().url, "http://runner.test/api/v1/projects/prj_example/api-keys");
+  assert.deepEqual(lastRequest().body, { name: "ci" });
+
+  nextStatus = 204;
+  nextResponse = undefined;
+  assert.match(await runCommand(client, { kind: "revoke-api-key", projectId: "prj_example", keyId: "key_example" }, new Date()), /^API key revoked$/m);
+  assert.equal(lastRequest().method, "DELETE");
+  assert.equal(lastRequest().url, "http://runner.test/api/v1/projects/prj_example/api-keys/key_example");
+  nextStatus = 200;
+
+  nextResponse = { configured: true, required: true, version: 2 };
+  assert.match(await runCommand(client, { kind: "worker-key-status", projectId: "prj_example" }, new Date()), /^Version 2$/m);
+  assert.equal(lastRequest().url, "http://runner.test/api/v1/projects/prj_example/worker-key");
+
+  nextResponse = { id: "que_example", name: "reports", projectId: "prj_example", concurrency: 8, maxAttempts: 3, timeoutMs: 30_000, status: "ACTIVE" };
+  assert.match(
+    await runCommand(client, { kind: "update-queue", projectId: "prj_example", queueId: "que_example", changes: { concurrency: 8 } }, new Date()),
+    /^Concurrency 8$/m,
+  );
+  assert.equal(lastRequest().method, "PATCH");
+  assert.deepEqual(lastRequest().body, { concurrency: 8 });
+
+  const schedule = {
+    id: "sch_example",
+    name: "nightly",
+    queue: "reports",
+    cron: "0 3 * * *",
+    timeZone: "America/Sao_Paulo",
+    overlapPolicy: "skip",
+    type: "report.build",
+    payload: {},
+    options: {},
+    enabled: true,
+    nextRunAt: "2026-12-10T06:00:00.000Z",
+    lastRunAt: null,
+    lastJobId: null,
+    lastSkippedAt: null,
+    createdAt: "2026-12-09T12:00:00.000Z",
+  };
+  nextResponse = schedule;
+  const createdSchedule = await runCommand(client, {
+    kind: "create-schedule",
+    projectId: "prj_example",
+    name: "nightly",
+    queue: "reports",
+    cron: "0 3 * * *",
+    type: "report.build",
+    data: {},
+    timeZone: "America/Sao_Paulo",
+    overlapPolicy: "skip",
+  }, new Date());
+  assert.deepEqual(lastRequest().body, {
+    name: "nightly",
+    queue: "reports",
+    cron: "0 3 * * *",
+    type: "report.build",
+    payload: {},
+    timeZone: "America/Sao_Paulo",
+    overlapPolicy: "skip",
+  });
+  assert.match(createdSchedule, /^Time zone America\/Sao_Paulo$/m);
+  assert.match(createdSchedule, /^Last job -$/m);
+
+  nextResponse = { ...schedule, enabled: false, nextRunAt: null };
+  assert.match(
+    await runCommand(client, { kind: "pause-schedule", projectId: "prj_example", scheduleId: "sch_example" }, new Date()),
+    /^Status  PAUSED$/m,
+  );
+  assert.equal(lastRequest().url, "http://runner.test/api/v1/projects/prj_example/schedules/sch_example/pause");
+
+  nextResponse = schedule;
+  await runCommand(client, { kind: "update-schedule", projectId: "prj_example", scheduleId: "sch_example", changes: { overlapPolicy: "allow" } }, new Date());
+  assert.equal(lastRequest().method, "PATCH");
+  assert.deepEqual(lastRequest().body, { overlapPolicy: "allow" });
+
+  nextResponse = {
+    deadLetters: [{
+      id: "dlq_example",
+      routingKey: "project.prj_example.execution.started",
+      messageType: "execution.started",
+      messageId: null,
+      reason: "unauthenticated",
+      sourceQueue: "runner.control-plane",
+      deadLetteredAt: null,
+      receivedAt: "2026-12-09T12:00:00.000Z",
+      body: "{}",
+      bodyTruncated: false,
+      signed: false,
+      replayedAt: null,
+    }],
+  };
+  const listedDeadLetters = await runCommand(client, { kind: "list-dead-letters", projectId: "prj_example", reason: "unauthenticated" }, new Date());
+  assert.equal(lastRequest().url, "http://runner.test/api/v1/dead-letters?reason=unauthenticated&projectId=prj_example");
+  assert.equal(lastRequest().headers.authorization, "Bearer admin-token");
+  assert.match(listedDeadLetters, /^dlq_example/m);
+
+  nextResponse = { ...(nextResponse as { deadLetters: readonly Record<string, unknown>[] }).deadLetters[0], replayedAt: "2026-12-09T12:01:00.000Z" };
+  assert.match(
+    await runCommand(client, { kind: "replay-dead-letter", deadLetterId: "dlq_example" }, new Date()),
+    /^Replayed 2026-12-09T12:01:00\.000Z$/m,
+  );
+  assert.equal(lastRequest().url, "http://runner.test/api/v1/dead-letters/dlq_example/replay");
 
   const adminOnly = new ControlPlaneClient("http://runner.test", { adminToken: "admin-token" });
   nextResponse = { items: [] };

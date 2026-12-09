@@ -1,4 +1,4 @@
-import type { JsonValue } from "./command.ts";
+import type { JobOptions, JsonValue, OverlapPolicy, QueueChanges, ScheduleChanges } from "./command.ts";
 
 export type Project = Readonly<{
   id: string;
@@ -61,6 +61,80 @@ export type Worker = Readonly<{
   status: string;
 }>;
 
+export type ApiKey = Readonly<{
+  id: string;
+  name: string;
+  createdAt: string;
+}>;
+
+export type IssuedApiKey = ApiKey & Readonly<{
+  apiKey: string;
+}>;
+
+export type IssuedWorkerKey = Readonly<{
+  workerKey: string;
+  version: number;
+  rotatedAt: string;
+}>;
+
+export type WorkerKeyStatus = Readonly<{
+  configured: boolean;
+  required: boolean;
+  version: number;
+}>;
+
+export type Schedule = Readonly<{
+  id: string;
+  name: string;
+  queue: string;
+  cron: string;
+  timeZone: string;
+  overlapPolicy: string;
+  type: string;
+  payload: JsonValue;
+  options: JobOptions;
+  enabled: boolean;
+  nextRunAt: string | null;
+  lastRunAt: string | null;
+  lastJobId: string | null;
+  lastSkippedAt: string | null;
+  createdAt: string;
+}>;
+
+export type CreateScheduleInput = Readonly<{
+  name: string;
+  queue: string;
+  cron: string;
+  type: string;
+  data: JsonValue;
+  timeZone?: string;
+  overlapPolicy?: OverlapPolicy;
+  options?: JobOptions;
+}>;
+
+export type DeadLetter = Readonly<{
+  id: string;
+  routingKey: string;
+  messageType: string | null;
+  messageId: string | null;
+  reason: string | null;
+  sourceQueue: string | null;
+  deadLetteredAt: string | null;
+  receivedAt: string;
+  body: string;
+  bodyTruncated: boolean;
+  signed: boolean;
+  replayedAt: string | null;
+}>;
+
+export type DeadLetterFilter = Readonly<{
+  reason?: string;
+  messageType?: string;
+  projectId?: string;
+  since?: string;
+  limit?: number;
+}>;
+
 export type Credentials = Readonly<{
   adminToken?: string;
   apiKey?: string;
@@ -78,6 +152,7 @@ export type SubmitJobInput = Readonly<{
   data: JsonValue;
   scheduledAt?: string;
   idempotencyKey?: string;
+  priority?: number;
 }>;
 
 export type ListJobsFilter = Readonly<{
@@ -216,6 +291,7 @@ export class ControlPlaneClient {
         queue: input.queue,
         payload: input.data,
         ...(input.scheduledAt === undefined ? {} : { scheduledAt: input.scheduledAt }),
+        ...(input.priority === undefined ? {} : { options: { priority: input.priority } }),
       },
       headers: input.idempotencyKey === undefined ? undefined : { "idempotency-key": input.idempotencyKey },
     });
@@ -251,6 +327,98 @@ export class ControlPlaneClient {
     return this.request("POST", `/api/v1/projects/${projectId}/workers/${workerId}/drain`, { scope: "project" });
   }
 
+  createApiKey(projectId: string, name: string): Promise<IssuedApiKey> {
+    return this.request("POST", `/api/v1/projects/${projectId}/api-keys`, { scope: "project", body: { name } });
+  }
+
+  async listApiKeys(projectId: string): Promise<readonly ApiKey[]> {
+    const page = await this.request<Readonly<{ items: readonly ApiKey[] }>>(
+      "GET",
+      `/api/v1/projects/${projectId}/api-keys`,
+      { scope: "project" },
+    );
+
+    return page.items;
+  }
+
+  revokeApiKey(projectId: string, keyId: string): Promise<void> {
+    return this.request("DELETE", `/api/v1/projects/${projectId}/api-keys/${keyId}`, { scope: "project" });
+  }
+
+  issueWorkerKey(projectId: string): Promise<IssuedWorkerKey> {
+    return this.request("POST", `/api/v1/projects/${projectId}/worker-key`, { scope: "project" });
+  }
+
+  getWorkerKeyStatus(projectId: string): Promise<WorkerKeyStatus> {
+    return this.request("GET", `/api/v1/projects/${projectId}/worker-key`, { scope: "project" });
+  }
+
+  updateQueue(projectId: string, queueId: string, changes: QueueChanges): Promise<Queue> {
+    return this.request("PATCH", `/api/v1/projects/${projectId}/queues/${queueId}`, { scope: "project", body: changes });
+  }
+
+  createSchedule(projectId: string, input: CreateScheduleInput): Promise<Schedule> {
+    return this.request("POST", `/api/v1/projects/${projectId}/schedules`, {
+      scope: "project",
+      body: {
+        name: input.name,
+        queue: input.queue,
+        cron: input.cron,
+        type: input.type,
+        payload: input.data,
+        ...(input.timeZone === undefined ? {} : { timeZone: input.timeZone }),
+        ...(input.overlapPolicy === undefined ? {} : { overlapPolicy: input.overlapPolicy }),
+        ...(input.options === undefined ? {} : { options: input.options }),
+      },
+    });
+  }
+
+  async listSchedules(projectId: string): Promise<readonly Schedule[]> {
+    const page = await this.request<Readonly<{ items: readonly Schedule[] }>>(
+      "GET",
+      `/api/v1/projects/${projectId}/schedules`,
+      { scope: "project" },
+    );
+
+    return page.items;
+  }
+
+  getSchedule(projectId: string, scheduleId: string): Promise<Schedule> {
+    return this.request("GET", this.schedulePath(projectId, scheduleId), { scope: "project" });
+  }
+
+  updateSchedule(projectId: string, scheduleId: string, changes: ScheduleChanges): Promise<Schedule> {
+    return this.request("PATCH", this.schedulePath(projectId, scheduleId), { scope: "project", body: changes });
+  }
+
+  setScheduleEnabled(projectId: string, scheduleId: string, enabled: boolean): Promise<Schedule> {
+    const action = enabled ? "resume" : "pause";
+
+    return this.request("POST", `${this.schedulePath(projectId, scheduleId)}/${action}`, { scope: "project" });
+  }
+
+  deleteSchedule(projectId: string, scheduleId: string): Promise<void> {
+    return this.request("DELETE", this.schedulePath(projectId, scheduleId), { scope: "project" });
+  }
+
+  async listDeadLetters(filter: DeadLetterFilter = {}): Promise<readonly DeadLetter[]> {
+    const page = await this.request<Readonly<{ deadLetters: readonly DeadLetter[] }>>(
+      "GET",
+      `/api/v1/dead-letters${toQueryString(filter)}`,
+      { scope: "admin" },
+    );
+
+    return page.deadLetters;
+  }
+
+  replayDeadLetter(deadLetterId: string): Promise<DeadLetter> {
+    return this.request("POST", `/api/v1/dead-letters/${deadLetterId}/replay`, { scope: "admin" });
+  }
+
+  private schedulePath(projectId: string, scheduleId: string): string {
+    return `/api/v1/projects/${projectId}/schedules/${scheduleId}`;
+  }
+
   private tokenFor(scope: Scope): string | undefined {
     return scope === "admin"
       ? this.credentials.adminToken
@@ -268,7 +436,8 @@ export class ControlPlaneClient {
       },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
-    const payload: unknown = await response.json();
+    const text = await response.text();
+    const payload: unknown = text.length === 0 ? undefined : JSON.parse(text);
 
     if (!response.ok) {
       throw new Error(isApiError(payload) ? `${payload.error.code}: ${payload.error.message}` : `Request failed with ${response.status}`);
