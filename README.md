@@ -205,10 +205,10 @@ One run of `pnpm test:load` on a GitHub-hosted runner, December 2026: 300 no-op 
 
 | | p50 | p95 | p99 | max |
 | --- | --- | --- | --- | --- |
-| Start handshake, as the worker sees it | 31 ms | 95 ms | 120 ms | 127 ms |
-| Dispatch to start | 886 ms | 971 ms | 1010 ms | 1043 ms |
+| Start handshake, as the worker sees it | 33 ms | 68 ms | 85 ms | 88 ms |
+| Dispatch to start | 1057 ms | 1154 ms | 1170 ms | 1193 ms |
 
-Throughput was 19.8 jobs per second. The handshake is not what bounds it: a dispatched job waits for the next pass of the outbox publisher, which polls once a second, so each of the 20 slots turns over about once per second. This is one sample on shared hardware, useful for proportions and not as a benchmark.
+Throughput was 10 jobs per second, with the control plane on its production poll intervals. The handshake is not what bounds it. When a slot frees up, the next job waits for a pass of the dispatch scheduler and then for a pass of the outbox publisher, and both poll once a second. A slot therefore turns over about every two seconds. An earlier run reported 19.8 jobs per second because its harness shortened the scheduler interval to 25 ms. This is one sample on shared hardware, useful for proportions and not as a benchmark.
 
 ## Known limits
 

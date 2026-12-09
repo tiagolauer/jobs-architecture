@@ -128,11 +128,11 @@ While the database refuses connections, the API answers `500` and every consumer
 
 The lease does not stop while the database is down. Heartbeats cannot renew it, and an outage longer than the lease lets the reaper abandon the Execution once it can run again, possibly before the late report is processed. The Job is then retried and the first report becomes a terminal conflict. This is the at-least-once window, not a new one.
 
-The connection pool reports an error on an idle connection as a warning and replaces the connection. Before that was handled, the same event ended the process.
+The connection pool reports a lost connection as a warning, whether it was idle in the pool or checked out by a transaction that was between queries, such as the Outbox publisher waiting for a broker confirm. The transaction fails, the pool replaces the connection, and the process keeps serving. Before both cases were handled, the same event ended the process.
 
 ### More than one control plane
 
-Several control planes can share one database and broker. Dispatch, retry, lease recovery and the Outbox claim rows with `FOR UPDATE SKIP LOCKED`, consumers compete on the same queues, and the Inbox absorbs a report delivered to two of them. The failure suite runs two instances against 40 Jobs and checks that each Job has one Execution and one handler run. In-process metrics are per instance.
+Several control planes can share one database and broker. Dispatch, retry and lease recovery claim rows with `FOR NO KEY UPDATE SKIP LOCKED`, so a concurrent insert into a child table does not hide them ([ADR 035](../adr/035-claim-rows-with-for-no-key-update.md)), and the Outbox with `FOR UPDATE SKIP LOCKED`. Consumers compete on the same queues, and the Inbox absorbs a report delivered to two of them. The failure suite runs two instances against 40 Jobs and checks that each Job has one Execution and one handler run. In-process metrics are per instance.
 
 ## Related
 

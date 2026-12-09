@@ -12,7 +12,7 @@ Callers can submit a Job with a future `scheduledAt`. The Job must survive resta
 
 Persist a future Job as `scheduled` and let a Scheduler Coordinator inside the control plane promote and dispatch it.
 
-The coordinator polls PostgreSQL every second. Each dispatch runs in its own transaction: it claims one due row with `FOR UPDATE SKIP LOCKED`, locks the queue row, and writes the Job transition, the Execution, the Job event and the Outbox row together. A cycle processes at most 100 Jobs and never overlaps with the previous cycle. The coordinator alternates between the pending backlog and due scheduled Jobs so neither class starves the other.
+The coordinator polls PostgreSQL every second. Each dispatch runs in its own transaction: it claims one due row with `FOR NO KEY UPDATE SKIP LOCKED` (originally `FOR UPDATE`; see [ADR 035](035-claim-rows-with-for-no-key-update.md)), locks the queue row, and writes the Job transition, the Execution, the Job event and the Outbox row together. A cycle processes at most 100 Jobs and never overlaps with the previous cycle. The coordinator alternates between the pending backlog and due scheduled Jobs so neither class starves the other.
 
 Partial indexes cover both scans: `(scheduled_at, id) WHERE status = 'scheduled'` and `(queue_id, created_at, id) WHERE status = 'pending'`. `scheduledAt` is part of the idempotency request hash, so reusing a key with a different schedule is a conflict.
 

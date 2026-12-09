@@ -44,6 +44,9 @@ Lease and poll intervals are not, and should not be, operator settings. Exposing
 - The failure harness now runs with authentication, the dead-letter intake and metrics. Its timing knobs are the only difference from production.
 - `tuning.backgroundProcesses` is a test seam. Production never sets it.
 - The first run of the new end-to-end test found a real defect: a schedule whose due time was written with microsecond precision never advanced, because the conditional update compared it against the millisecond value the application had read. Migration `041` limits `next_run_at` to milliseconds.
+- Running the failure suite on the real assembly found two more. A PostgreSQL restart crashed the process when it dropped a connection that the Outbox publisher held between queries: the pool listened for errors on idle clients only. And claims made with `FOR UPDATE SKIP LOCKED` skipped Jobs that another transaction was writing an event for; see [ADR 035](035-claim-rows-with-for-no-key-update.md). Both have regression tests below the suite that found them.
+- The load test runs with production poll intervals. The earlier harness shortened the dispatch scheduler to 25 ms, which roughly doubled the reported throughput.
+- In the harness, the background Outbox publisher can race a test that calls `publishBatch` by hand. Such a test leaves the publisher out of `start()` and starts it when it is ready.
 - `tests/e2e/foundation.test.ts` still builds the HTTP app alone with a stub dispatcher. It tests persistence through the API, not the assembly, and does not need a broker.
 
 ## Related

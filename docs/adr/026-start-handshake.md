@@ -47,7 +47,7 @@ Rejected because every Execution would wait for the publisher's polling interval
 - Handlers do not start while the control plane is down. Requests wait unacknowledged in the workers and start when it returns. Before this change they ran and reported later.
 - A request for a cancelled or finished Execution never reaches user code, and a duplicate delivery no longer starts a second handler. Delivery is still at least once: a retry after a lease expiry can overlap a handler that is still running.
 - If an `accepted` reply is lost with the worker that asked for it, the Execution stays `running` until its lease expires and then follows the retry policy.
-- Measured once under load (300 Jobs, two workers, a GitHub-hosted runner): the handshake took 31 ms at the median and 127 ms at worst, against roughly 900 ms that a dispatched Job spends waiting for the Outbox publisher's one-second poll. See the README.
+- Measured once under load (300 Jobs, two workers, a GitHub-hosted runner): the handshake took 33 ms at the median and 88 ms at worst, against roughly 1,050 ms between dispatch and start, which is mostly the wait for the Outbox publisher's one-second poll. See the README.
 - A rejected start for a known Execution is recorded in the Job history as `EXECUTION_START_REJECTED`, with the worker, the attempt and the Execution status at the time. A start that names an unknown Execution, or a Job or project that does not match, is rejected without a record because there is no Job it can safely be attached to.
 - The worker SDK and the control plane must be upgraded together. A start without `projectId` fails validation and is dead-lettered.
 
