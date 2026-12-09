@@ -196,3 +196,59 @@ describe("OutboxPublisher", () => {
     }]);
   });
 });
+
+class GatedOutboxPublisherRepository implements OutboxPublisherRepository {
+  batches = 0;
+  private releaseCurrent: (() => void) | undefined;
+
+  async publishBatch(): Promise<OutboxPublishResult> {
+    this.batches += 1;
+    await new Promise<void>((resolve) => {
+      this.releaseCurrent = resolve;
+    });
+
+    return { claimed: 0, published: 0, failed: 0 };
+  }
+
+  release(): void {
+    this.releaseCurrent?.();
+    this.releaseCurrent = undefined;
+  }
+}
+
+const LONG_POLL_INTERVAL_MS = 60_000;
+
+const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
+describe("OutboxPublisher wake-up", () => {
+  it("publishes at once when woken, and again after a batch that was running when it was woken", async () => {
+    const outboxRepository = new GatedOutboxPublisherRepository();
+    const publisher = new OutboxPublisher(outboxRepository, new StubMessageBus(), {
+      pollIntervalMs: LONG_POLL_INTERVAL_MS,
+    });
+
+    publisher.wake();
+    expect(outboxRepository.batches).toBe(0);
+
+    publisher.start();
+    expect(outboxRepository.batches).toBe(1);
+
+    publisher.wake();
+    publisher.wake();
+    expect(outboxRepository.batches).toBe(1);
+
+    outboxRepository.release();
+    await settle();
+    expect(outboxRepository.batches).toBe(2);
+
+    outboxRepository.release();
+    await settle();
+    expect(outboxRepository.batches).toBe(2);
+
+    publisher.wake();
+    expect(outboxRepository.batches).toBe(3);
+
+    outboxRepository.release();
+    await publisher.stop();
+  });
+});

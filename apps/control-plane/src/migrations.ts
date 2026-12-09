@@ -44,6 +44,7 @@ import { jobPriorityMigration } from "./jobs/infrastructure/job-priority-migrati
 import { jobFinishedAtMigration } from "./jobs/infrastructure/job-finished-at-migration.js";
 import { schedulesMigration } from "./schedules/infrastructure/schedules-migration.js";
 import { scheduleNextRunPrecisionMigration } from "./schedules/infrastructure/schedule-next-run-precision-migration.js";
+import { dispatchNotificationsMigration } from "./scheduling/infrastructure/dispatch-notifications-migration.js";
 import { workerKeysMigration } from "./workers/infrastructure/worker-keys-migration.js";
 import { deadLettersMigration } from "./dead-letters/infrastructure/dead-letters-migration.js";
 import { workerProtocolRevisionMigration } from "./workers/infrastructure/worker-protocol-revision-migration.js";
@@ -97,4 +98,5 @@ export const controlPlaneMigrations: readonly Migration[] = [
   schedulesMigration,
   workerKeysMigration,
   scheduleNextRunPrecisionMigration,
+  dispatchNotificationsMigration,
 ];

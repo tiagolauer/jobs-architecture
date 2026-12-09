@@ -6,6 +6,8 @@ import { PrometheusMetrics } from "../observability/infrastructure/prometheus-me
 import { createProjectApiKeyLookup } from "../projects/application/find-project-by-api-key.js";
 import { createDatabase } from "../shared/database/factory.js";
 import { migrate } from "../shared/database/migrate.js";
+import { NotificationChannel } from "../shared/database/notification-channels.js";
+import { PostgresNotificationListener } from "../shared/database/postgres-notification-listener.js";
 import type { Database } from "../shared/database/types.js";
 import { RabbitMqMessageBus } from "../shared/messaging/rabbitmq-message-bus.js";
 import { createBackgroundProcesses, inStartOrder, type ControlPlaneProcesses } from "./background-processes.js";
@@ -54,6 +56,13 @@ const assemble = async ({ database, messageBus, settings, tuning }: AssemblyInpu
     pollIntervalMs: tuning.pollIntervalMs,
   });
   const enabledProcesses = new Set(tuning.backgroundProcesses ?? ALL_BACKGROUND_PROCESSES);
+  const notifications = new PostgresNotificationListener({
+    connectionString: settings.databaseUrl,
+    handlers: {
+      [NotificationChannel.OUTBOX_PENDING]: () => processes.outboxPublisher.wake(),
+      [NotificationChannel.DISPATCH_CAPACITY]: () => processes.dispatchScheduler.wake(),
+    },
+  });
   const app = buildApp({
     ...repositories,
     messageBus,
@@ -87,6 +96,8 @@ const assemble = async ({ database, messageBus, settings, tuning }: AssemblyInpu
   });
 
   app.addHook("onClose", async () => {
+    await notifications.close();
+
     for (const [, process] of [...inStartOrder(processes)].reverse()) {
       await process?.stop();
     }
@@ -111,6 +122,8 @@ const assemble = async ({ database, messageBus, settings, tuning }: AssemblyInpu
           process?.start();
         }
       }
+
+      notifications.start();
     },
     close: () => app.close(),
   };

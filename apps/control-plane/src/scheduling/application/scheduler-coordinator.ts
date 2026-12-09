@@ -39,6 +39,7 @@ export class SchedulerCoordinator {
   private interval: ReturnType<typeof setInterval> | undefined;
   private activeRun: Promise<number> | undefined;
   private preferPending = true;
+  private wakeRequested = false;
 
   constructor(private readonly input: SchedulerCoordinatorInput) {
     this.pollIntervalMs = input.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
@@ -157,6 +158,19 @@ export class SchedulerCoordinator {
     this.interval = setInterval(() => this.scheduleRun(), this.pollIntervalMs);
   }
 
+  wake(): void {
+    if (!this.interval) {
+      return;
+    }
+
+    if (this.activeRun) {
+      this.wakeRequested = true;
+      return;
+    }
+
+    this.scheduleRun();
+  }
+
   async stop(): Promise<void> {
     if (this.interval) {
       clearInterval(this.interval);
@@ -198,6 +212,11 @@ export class SchedulerCoordinator {
     void run.finally(() => {
       if (this.activeRun === run) {
         this.activeRun = undefined;
+      }
+
+      if (this.wakeRequested) {
+        this.wakeRequested = false;
+        this.wake();
       }
     });
   }

@@ -54,6 +54,7 @@ const toPublication = (event: OutboxEvent, executionRequestTtlMs: number | undef
 export class OutboxPublisher {
   private interval: ReturnType<typeof setInterval> | undefined;
   private activeBatch: Promise<OutboxPublishResult> | undefined;
+  private wakeRequested = false;
 
   constructor(
     private readonly outboxRepository: OutboxPublisherRepository,
@@ -80,6 +81,19 @@ export class OutboxPublisher {
     await this.activeBatch;
   }
 
+  wake(): void {
+    if (!this.interval) {
+      return;
+    }
+
+    if (this.activeBatch) {
+      this.wakeRequested = true;
+      return;
+    }
+
+    this.scheduleBatch();
+  }
+
   publishBatch(): Promise<OutboxPublishResult> {
     return this.outboxRepository.publishBatch(BATCH_LIMIT, async (event) => {
       const { routingKey, message, options } = toPublication(event, this.options.executionRequestTtlMs);
@@ -101,6 +115,11 @@ export class OutboxPublisher {
     }).finally(() => {
       if (this.activeBatch === batch) {
         this.activeBatch = undefined;
+      }
+
+      if (this.wakeRequested) {
+        this.wakeRequested = false;
+        this.wake();
       }
     });
   }
