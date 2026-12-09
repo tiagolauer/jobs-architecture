@@ -109,5 +109,5 @@ export const handleExecutionFailed = async ({
   });
   await jobEventRepository.create(retryEvent, database);
 
-  return describeExecutionOutcome(execution, requestedStatus, message.payload.completedAt);
+  return describeExecutionOutcome(execution, job, requestedStatus, message.payload.completedAt);
 };

@@ -155,7 +155,9 @@ describeDocker("signed workers, dead letters and schedules in one control plane 
       expect(anonymousMetrics.status).toBe(401);
       expect(metrics.status).toBe(200);
       expect(metrics.body).toContain('runner_dead_letters{reason="unauthenticated"} 1');
-      expect(metrics.body).toContain('runner_executions_finished_total{status="succeeded"} 2');
+      expect(metrics.body).toMatch(new RegExp(
+        `runner_executions_finished_total\\{project_id="${projectId}",queue_id="que_[^"]+",status="succeeded",source="worker_report"\\} 2`,
+      ));
       expect(metrics.body).toContain('runner_start_decision_duration_seconds_count{decision="accepted"} 2');
       expect(metrics.body).toContain("runner_workers_online 1");
 

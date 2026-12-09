@@ -87,14 +87,19 @@ describe("PrometheusMetrics", () => {
   it("counts finished executions and records how long they waited and ran", async () => {
     const metrics = new PrometheusMetrics({ stateReader: createReader([emptyState]), collectProcessMetrics: false });
 
-    metrics.observeExecutionFinished({ status: "succeeded", startDelaySeconds: 0.2, durationSeconds: 3 });
-    metrics.observeExecutionFinished({ status: "succeeded", startDelaySeconds: undefined, durationSeconds: undefined });
-    metrics.observeExecutionFinished({ status: "failed", startDelaySeconds: 0.4, durationSeconds: 0.01 });
+    const owner = { projectId: "prj_1", queueId: "que_1" } as const;
+    metrics.observeExecutionFinished({ ...owner, status: "succeeded", source: "worker_report", startDelaySeconds: 0.2, durationSeconds: 3 });
+    metrics.observeExecutionFinished({ ...owner, status: "succeeded", source: "worker_report", startDelaySeconds: undefined, durationSeconds: undefined });
+    metrics.observeExecutionFinished({ ...owner, status: "failed", source: "worker_report", startDelaySeconds: 0.4, durationSeconds: 0.01 });
+    metrics.observeExecutionFinished({ ...owner, status: "abandoned", source: "lease_expired", startDelaySeconds: undefined, durationSeconds: undefined });
+    metrics.observeExecutionFinished({ ...owner, status: "failed", source: "undeliverable", startDelaySeconds: undefined, durationSeconds: undefined });
     metrics.observeStartDecision({ decision: "accepted", durationSeconds: 0.004 });
     const { body } = await metrics.render();
 
-    expect(body).toContain('runner_executions_finished_total{status="succeeded"} 2');
-    expect(body).toContain('runner_executions_finished_total{status="failed"} 1');
+    expect(body).toContain('runner_executions_finished_total{project_id="prj_1",queue_id="que_1",status="succeeded",source="worker_report"} 2');
+    expect(body).toContain('runner_executions_finished_total{project_id="prj_1",queue_id="que_1",status="failed",source="worker_report"} 1');
+    expect(body).toContain('runner_executions_finished_total{project_id="prj_1",queue_id="que_1",status="abandoned",source="lease_expired"} 1');
+    expect(body).toContain('runner_executions_finished_total{project_id="prj_1",queue_id="que_1",status="failed",source="undeliverable"} 1');
     expect(body).toContain('runner_execution_duration_seconds_count{status="succeeded"} 1');
     expect(body).toContain('runner_execution_duration_seconds_bucket{le="5",status="succeeded"} 1');
     expect(body).toContain("runner_execution_start_delay_seconds_count 2");

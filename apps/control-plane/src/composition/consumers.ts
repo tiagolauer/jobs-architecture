@@ -213,14 +213,20 @@ export const subscribeConsumers = async ({
         acknowledgement.ack();
       },
     }),
-    await messageBus.consumeDeadLetters((delivery) => handleDeadLetter({
-      deadLetterRepository,
-      outboxService,
-      executionRepository,
-      jobRepository,
-      jobEventRepository,
-      queueLookup,
-      delivery,
-    })),
+    await messageBus.consumeDeadLetters(async (delivery) => {
+      const outcome = await handleDeadLetter({
+        deadLetterRepository,
+        outboxService,
+        executionRepository,
+        jobRepository,
+        jobEventRepository,
+        queueLookup,
+        delivery,
+      });
+
+      if (outcome) {
+        metrics.observeExecutionFinished(outcome);
+      }
+    }),
   ];
 };

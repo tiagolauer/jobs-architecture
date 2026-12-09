@@ -54,6 +54,7 @@ const assemble = async ({ database, messageBus, settings, tuning }: AssemblyInpu
     repositories,
     settings,
     pollIntervalMs: tuning.pollIntervalMs,
+    onExecutionFinished: (outcome) => metrics.observeExecutionFinished(outcome),
   });
   const enabledProcesses = new Set(tuning.backgroundProcesses ?? ALL_BACKGROUND_PROCESSES);
   const notifications = new PostgresNotificationListener({

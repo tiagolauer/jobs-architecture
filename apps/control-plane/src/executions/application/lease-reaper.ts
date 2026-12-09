@@ -6,6 +6,11 @@ import { JobStatus } from "../../jobs/domain/job-status.js";
 import type { RandomSource } from "../../jobs/domain/retry-policy.js";
 import type { QueueLookup } from "../../queues/application/queue-lookup.js";
 import type { OutboxService } from "../../shared/outbox/application/outbox-service.js";
+import {
+  describeExecutionOutcome,
+  ExecutionFinishSource,
+  type ExecutionOutcome,
+} from "../domain/execution-outcome.js";
 import { transitionExecution } from "../domain/execution-state-machine.js";
 import { ExecutionStatus } from "../domain/execution-status.js";
 import { applyJobRetryDecision } from "./apply-job-retry-decision.js";
@@ -22,6 +27,7 @@ export type LeaseReaperInput = Readonly<{
   pollIntervalMs?: number;
   clock?: () => Date;
   random?: RandomSource;
+  onExecutionFinished?: (outcome: ExecutionOutcome) => void;
 }>;
 
 export class LeaseReaper {
@@ -35,10 +41,10 @@ export class LeaseReaper {
     this.clock = input.clock ?? (() => new Date());
   }
 
-  runOnce(): Promise<number> {
+  async runOnce(): Promise<number> {
     const now = this.clock();
-
-    return this.input.outboxService.transaction(async (database) => {
+    const outcomes: ExecutionOutcome[] = [];
+    const abandoned = await this.input.outboxService.transaction(async (database) => {
       const execution = await this.input.executionRepository.claimExpiredLease(now.toISOString(), database);
 
       if (!execution) {
@@ -51,6 +57,13 @@ export class LeaseReaper {
         throw new Error(`Job not found: ${execution.jobId}`);
       }
 
+      outcomes.push(describeExecutionOutcome(
+        execution,
+        job,
+        ExecutionStatus.ABANDONED,
+        execution.leaseExpiresAt ?? now.toISOString(),
+        ExecutionFinishSource.LEASE_EXPIRED,
+      ));
       await this.input.executionRepository.save({
         ...execution,
         status: transitionExecution(execution.status, ExecutionStatus.ABANDONED),
@@ -89,6 +102,10 @@ export class LeaseReaper {
 
       return 1;
     });
+
+    outcomes.forEach((outcome) => this.input.onExecutionFinished?.(outcome));
+
+    return abandoned;
   }
 
   start(): void {

@@ -7,6 +7,7 @@ import { handleDeadLetter } from "../../src/dead-letters/application/handle-dead
 import { PostgresDeadLetterRepository } from "../../src/dead-letters/infrastructure/postgres-dead-letter-repository.js";
 import { dispatchJob } from "../../src/executions/application/dispatch-job.js";
 import { UNDELIVERABLE_EXECUTION_ERROR_TYPE } from "../../src/executions/application/fail-undeliverable-execution.js";
+import type { ExecutionOutcome } from "../../src/executions/domain/execution-outcome.js";
 import { ExecutionStatus } from "../../src/executions/domain/execution-status.js";
 import { PostgresExecutionRepository } from "../../src/executions/infrastructure/postgres-execution-repository.js";
 import { createJob, type Job } from "../../src/jobs/domain/job.js";
@@ -70,6 +71,7 @@ describeDocker("dead-letter intake", () => {
   let deadLetterRepository: PostgresDeadLetterRepository;
   let queue: Queue;
   let failuresBeforeSuccess = 0;
+  const finishedOutcomes: ExecutionOutcome[] = [];
 
   beforeAll(async () => {
     ({ postgres, rabbitMq } = await createTestBackends());
@@ -106,7 +108,7 @@ describeDocker("dead-letter intake", () => {
         throw new Error("Intake failed on purpose");
       }
 
-      await handleDeadLetter({
+      const outcome = await handleDeadLetter({
         deadLetterRepository,
         outboxService,
         executionRepository,
@@ -115,6 +117,10 @@ describeDocker("dead-letter intake", () => {
         queueLookup,
         delivery,
       });
+
+      if (outcome) {
+        finishedOutcomes.push(outcome);
+      }
     });
     observer = await connect(rabbitMq.connectionString);
     channel = await observer.createConfirmChannel();
@@ -182,6 +188,8 @@ describeDocker("dead-letter intake", () => {
 
     await deadLetter(request, DeadLetterReason.INVALID_MESSAGE);
 
+    await expect(waitFor(async () => finishedOutcomes.find(({ status }) => status === ExecutionStatus.FAILED)))
+      .resolves.toMatchObject({ projectId: job.projectId, queueId: job.queueId, source: "undeliverable" });
     await expect(storedFor(executionId)).resolves.toMatchObject({
       messageType: "execution.requested",
       reason: DeadLetterReason.INVALID_MESSAGE,

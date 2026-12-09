@@ -7,6 +7,11 @@ import type { QueueLookup } from "../../queues/application/queue-lookup.js";
 import type { DatabaseSession } from "../../shared/database/types.js";
 import type { DeadLetterDelivery } from "../../shared/messaging/dead-letter-delivery.js";
 import type { ExecutionError } from "../domain/execution.js";
+import {
+  describeExecutionOutcome,
+  ExecutionFinishSource,
+  type ExecutionOutcome,
+} from "../domain/execution-outcome.js";
 import { transitionExecution } from "../domain/execution-state-machine.js";
 import { ExecutionStatus } from "../domain/execution-status.js";
 import { applyJobRetryDecision } from "./apply-job-retry-decision.js";
@@ -81,7 +86,7 @@ export const failUndeliverableExecution = async ({
   attempt,
   database,
   now = () => new Date(),
-}: FailUndeliverableExecutionInput): Promise<boolean> => {
+}: FailUndeliverableExecutionInput): Promise<ExecutionOutcome | undefined> => {
   const execution = await executionRepository.findById(executionId, database, { forUpdate: true });
 
   if (
@@ -89,13 +94,13 @@ export const failUndeliverableExecution = async ({
     execution.status !== ExecutionStatus.DISPATCHED ||
     (attempt !== undefined && attempt !== execution.attempt)
   ) {
-    return false;
+    return undefined;
   }
 
   const job = await jobRepository.findByJobId(execution.jobId, database);
 
   if (!job || job.status !== JobStatus.QUEUED) {
-    return false;
+    return undefined;
   }
 
   const failedAt = now();
@@ -132,5 +137,11 @@ export const failUndeliverableExecution = async ({
   });
   await jobEventRepository.create(deadEvent, database);
 
-  return true;
+  return describeExecutionOutcome(
+    execution,
+    job,
+    ExecutionStatus.FAILED,
+    failedAt.toISOString(),
+    ExecutionFinishSource.UNDELIVERABLE,
+  );
 };

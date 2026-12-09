@@ -40,7 +40,7 @@ export class PrometheusMetrics {
   private readonly outboxOldestPendingAge: Gauge;
   private readonly workersOnline: Gauge;
   private readonly httpRequestDuration: Histogram<"method" | "route" | "status_code">;
-  private readonly executionsFinished: Counter<"status">;
+  private readonly executionsFinished: Counter<"project_id" | "queue_id" | "status" | "source">;
   private readonly executionDuration: Histogram<"status">;
   private readonly executionStartDelay: Histogram;
   private readonly startDecisionDuration: Histogram<"decision">;
@@ -85,8 +85,8 @@ export class PrometheusMetrics {
 
     this.executionsFinished = new Counter({
       name: "runner_executions_finished_total",
-      help: "Executions finished by a worker report, by final status",
-      labelNames: ["status"],
+      help: "Finished executions by project, queue, final status and what finished them",
+      labelNames: ["project_id", "queue_id", "status", "source"],
       registers: [this.registry],
     });
     this.executionDuration = new Histogram({
@@ -119,8 +119,15 @@ export class PrometheusMetrics {
     this.httpRequestDuration.observe({ method, route, status_code: String(statusCode) }, durationSeconds);
   }
 
-  observeExecutionFinished({ status, startDelaySeconds, durationSeconds }: ExecutionOutcome): void {
-    this.executionsFinished.inc({ status });
+  observeExecutionFinished({
+    projectId,
+    queueId,
+    status,
+    source,
+    startDelaySeconds,
+    durationSeconds,
+  }: ExecutionOutcome): void {
+    this.executionsFinished.inc({ project_id: projectId, queue_id: queueId, status, source });
 
     if (durationSeconds !== undefined) {
       this.executionDuration.observe({ status }, durationSeconds);

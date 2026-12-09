@@ -85,5 +85,5 @@ export const handleExecutionCancelled = async ({
     }, database);
   }
 
-  return describeExecutionOutcome(execution, ExecutionStatus.CANCELLED, message.payload.completedAt);
+  return describeExecutionOutcome(execution, job, ExecutionStatus.CANCELLED, message.payload.completedAt);
 };

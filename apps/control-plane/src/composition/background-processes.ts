@@ -1,4 +1,5 @@
 import { DispatchRedelivery } from "../executions/application/dispatch-redelivery.js";
+import type { ExecutionOutcome } from "../executions/domain/execution-outcome.js";
 import { LeaseReaper } from "../executions/application/lease-reaper.js";
 import { RetryCoordinator } from "../executions/application/retry-coordinator.js";
 import { ScheduleCoordinator } from "../schedules/application/schedule-coordinator.js";
@@ -32,6 +33,7 @@ export type BackgroundProcessDependencies = Readonly<{
   repositories: ControlPlaneRepositories;
   settings: ControlPlaneSettings;
   pollIntervalMs: number | undefined;
+  onExecutionFinished: (outcome: ExecutionOutcome) => void;
 }>;
 
 const MILLISECONDS_PER_DAY = 86_400_000;
@@ -86,6 +88,7 @@ export const createBackgroundProcesses = ({
   repositories,
   settings,
   pollIntervalMs,
+  onExecutionFinished,
 }: BackgroundProcessDependencies): ControlPlaneProcesses => {
   const {
     jobRepository,
@@ -123,6 +126,7 @@ export const createBackgroundProcesses = ({
       queueLookup,
       outboxService,
       pollIntervalMs,
+      onExecutionFinished,
     }),
     dispatchRedelivery: dispatchRedeliveryIntervalMs > 0
       ? new DispatchRedelivery({ ...dispatchDependencies, redeliveryIntervalMs: dispatchRedeliveryIntervalMs })

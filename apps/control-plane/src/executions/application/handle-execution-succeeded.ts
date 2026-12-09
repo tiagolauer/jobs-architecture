@@ -95,5 +95,5 @@ export const handleExecutionSucceeded = async ({
     }, database);
   }
 
-  return describeExecutionOutcome(execution, ExecutionStatus.SUCCEEDED, message.payload.completedAt);
+  return describeExecutionOutcome(execution, job, ExecutionStatus.SUCCEEDED, message.payload.completedAt);
 };

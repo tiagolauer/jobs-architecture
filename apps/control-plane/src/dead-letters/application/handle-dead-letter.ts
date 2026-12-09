@@ -3,6 +3,7 @@ import {
   readUndeliverableExecutionRequest,
   type FailUndeliverableExecutionInput,
 } from "../../executions/application/fail-undeliverable-execution.js";
+import type { ExecutionOutcome } from "../../executions/domain/execution-outcome.js";
 import type { DeadLetterDelivery } from "../../shared/messaging/dead-letter-delivery.js";
 import type { OutboxService } from "../../shared/outbox/application/outbox-service.js";
 import { createDeadLetter } from "../domain/dead-letter.js";
@@ -26,20 +27,20 @@ export const handleDeadLetter = async ({
   delivery,
   now = () => new Date(),
   ...executionFailureDependencies
-}: HandleDeadLetterInput): Promise<void> => {
+}: HandleDeadLetterInput): Promise<ExecutionOutcome | undefined> => {
   const receivedAt = now();
   const undeliverableRequest = readUndeliverableExecutionRequest(delivery);
 
-  await outboxService.transaction(async (database) => {
+  return outboxService.transaction(async (database) => {
     await deadLetterRepository.add(createDeadLetter(delivery, receivedAt), database);
 
-    if (undeliverableRequest) {
-      await failUndeliverableExecution({
+    return undeliverableRequest
+      ? failUndeliverableExecution({
         ...executionFailureDependencies,
         ...undeliverableRequest,
         database,
         now: () => receivedAt,
-      });
-    }
+      })
+      : undefined;
   });
 };

@@ -6,6 +6,7 @@ import { LeaseReaper } from "../../src/executions/application/lease-reaper.js";
 import { handleExecutionStarted } from "../../src/executions/application/handle-execution-started.js";
 import { RetryCoordinator } from "../../src/executions/application/retry-coordinator.js";
 import { createExecution, type Execution } from "../../src/executions/domain/execution.js";
+import { ExecutionFinishSource, type ExecutionOutcome } from "../../src/executions/domain/execution-outcome.js";
 import { ExecutionStatus } from "../../src/executions/domain/execution-status.js";
 import { PostgresExecutionRepository } from "../../src/executions/infrastructure/postgres-execution-repository.js";
 import { createJob, type Job } from "../../src/jobs/domain/job.js";
@@ -102,7 +103,7 @@ describeDocker("execution lease recovery", () => {
     return { job, executions };
   };
 
-  const createReaper = (): LeaseReaper => new LeaseReaper({
+  const createReaper = (onExecutionFinished?: (outcome: ExecutionOutcome) => void): LeaseReaper => new LeaseReaper({
     executionRepository,
     jobRepository,
     jobEventRepository,
@@ -110,6 +111,7 @@ describeDocker("execution lease recovery", () => {
     outboxService,
     pollIntervalMs: 10,
     clock: () => NOW,
+    onExecutionFinished,
   });
 
   it("persists a heartbeat through Inbox and renews only matching active leases", async () => {
@@ -194,8 +196,15 @@ describeDocker("execution lease recovery", () => {
 
   it("abandons an expired execution and dispatches the next fenced attempt", async () => {
     const { job, executions } = await createScenario("lease-retry");
+    const finished: ExecutionOutcome[] = [];
 
-    await expect(createReaper().runOnce()).resolves.toBe(1);
+    await expect(createReaper((outcome) => finished.push(outcome)).runOnce()).resolves.toBe(1);
+    expect(finished).toEqual([expect.objectContaining({
+      projectId: job.projectId,
+      queueId: job.queueId,
+      status: ExecutionStatus.ABANDONED,
+      source: ExecutionFinishSource.LEASE_EXPIRED,
+    })]);
     await expect(executionRepository.findById(executions[0]!.id)).resolves.toMatchObject({
       status: ExecutionStatus.ABANDONED,
     });
