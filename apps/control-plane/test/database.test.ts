@@ -49,4 +49,35 @@ describeDocker("database", () => {
     },
     TEST_TIMEOUT,
   );
+
+  it(
+    "reports a connection the server ends while it is checked out, and keeps serving",
+    async () => {
+      if (!database) {
+        throw new Error("Test database was not initialized");
+      }
+
+      const warnings: Error[] = [];
+      const recordWarning = (warning: Error): void => {
+        warnings.push(warning);
+      };
+      process.on("warning", recordWarning);
+
+      try {
+        const client = await database.connect();
+        const { rows } = await client.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+
+        await database.query("SELECT pg_terminate_backend($1)", [rows[0]?.pid]);
+        await expect.poll(() => warnings.length, { timeout: 5_000 }).toBeGreaterThan(0);
+        await expect(client.query("SELECT 1")).rejects.toThrow();
+        client.release();
+
+        const { rows: answer } = await database.query<{ answer: number }>("SELECT 1 AS answer");
+        expect(answer).toEqual([{ answer: 1 }]);
+      } finally {
+        process.off("warning", recordWarning);
+      }
+    },
+    TEST_TIMEOUT,
+  );
 });
